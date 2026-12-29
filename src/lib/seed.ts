@@ -1,7 +1,7 @@
-import { db } from '../db/index.ts';
+import { db, hasDatabaseConfig } from '../db/index.ts';
 import { documentCategories } from '../db/schema.ts';
 
-const DEFAULT_CATEGORIES = [
+export const DEFAULT_CATEGORIES = [
   { slug: 'class-notes', name: 'Class Notes', description: 'Lecture notes and handouts.', sortOrder: 1 },
   { slug: 'college-notes', name: 'College Notes', description: 'Course guides and revision packs.', sortOrder: 2 },
   { slug: 'assignments', name: 'Assignments', description: 'Problem sets and worked solutions.', sortOrder: 3 },
@@ -15,6 +15,7 @@ const DEFAULT_CATEGORIES = [
 let seedPromise: Promise<void> | null = null;
 
 export async function ensureSeeded(): Promise<void> {
+  if (!hasDatabaseConfig()) return;
   if (seedPromise) return seedPromise;
   seedPromise = runSeed().catch((err) => {
     seedPromise = null;

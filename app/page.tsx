@@ -1,9 +1,9 @@
 import Link from 'next/link';
 import { asc, desc, eq, sql } from 'drizzle-orm';
 import { Upload } from 'lucide-react';
-import { db } from '../src/db/index.ts';
+import { db, hasDatabaseConfig } from '../src/db/index.ts';
 import { documentCategories, documents, profiles } from '../src/db/schema.ts';
-import { ensureSeeded } from '../src/lib/seed.ts';
+import { DEFAULT_CATEGORIES, ensureSeeded } from '../src/lib/seed.ts';
 import { SiteHeader } from '../components/layout/site-header';
 import { SiteFooter } from '../components/layout/site-footer';
 import { HeroSearch } from '../components/home/hero-search';
@@ -13,56 +13,104 @@ import { Button } from '../components/ui/button';
 export const dynamic = 'force-dynamic';
 
 export default async function HomePage() {
-  await ensureSeeded();
-
-  const [categories, recentPublic] = await Promise.all([
-    db
-      .select({
-        id: documentCategories.id,
-        slug: documentCategories.slug,
-        name: documentCategories.name,
-        description: documentCategories.description,
-        publicCount: sql<number>`count(CASE WHEN ${documents.visibility} = 'public' AND ${documents.moderationStatus} = 'approved' THEN 1 END)::int`,
-        totalDownloads: sql<number>`coalesce(sum(CASE WHEN ${documents.visibility} = 'public' AND ${documents.moderationStatus} = 'approved' THEN ${documents.downloadCount} ELSE 0 END), 0)::int`,
-      })
-      .from(documentCategories)
-      .leftJoin(documents, eq(documents.categoryId, documentCategories.id))
-      .groupBy(documentCategories.id)
-      .orderBy(asc(documentCategories.sortOrder)),
-    db
-      .select({
-        id: documents.id,
-        title: documents.title,
-        description: documents.description,
-        subject: documents.subject,
-        courseCode: documents.courseCode,
-        university: documents.university,
-        semester: documents.semester,
-        fileName: documents.fileName,
-        fileSizeBytes: documents.fileSizeBytes,
-        pageCount: documents.pageCount,
-        visibility: documents.visibility,
-        thumbnailUrl: documents.thumbnailUrl,
-        downloadCount: documents.downloadCount,
-        viewCount: documents.viewCount,
-        createdAt: documents.createdAt,
-        categoryName: documentCategories.name,
-        categorySlug: documentCategories.slug,
-        uploaderName: profiles.displayName,
-      })
-      .from(documents)
-      .leftJoin(documentCategories, eq(documents.categoryId, documentCategories.id))
-      .leftJoin(profiles, eq(documents.ownerId, profiles.userId))
-      .where(sql`${documents.visibility} = 'public' AND ${documents.moderationStatus} = 'approved'`)
-      .orderBy(desc(documents.isFeatured), desc(documents.createdAt))
-      .limit(6),
-  ]);
-
-  const initialDocs = recentPublic.map((doc) => ({
-    ...doc,
-    createdAt: doc.createdAt.toISOString(),
-    uploaderName: doc.uploaderName ?? 'Student',
+  let categories: {
+    id: number;
+    slug: string;
+    name: string;
+    description: string;
+    publicCount: number;
+    totalDownloads: number;
+  }[] = DEFAULT_CATEGORIES.map((c, idx) => ({
+    id: idx + 1,
+    slug: c.slug,
+    name: c.name,
+    description: c.description,
+    publicCount: 0,
+    totalDownloads: 0,
   }));
+
+  let initialDocs: {
+    id: number;
+    title: string;
+    description: string;
+    subject: string;
+    courseCode: string;
+    university: string;
+    semester: string;
+    fileName: string;
+    mimeType: string;
+    fileSizeBytes: number;
+    pageCount: number;
+    visibility: string;
+    thumbnailUrl: string;
+    downloadCount: number;
+    viewCount: number;
+    createdAt: string;
+    categoryName: string | null;
+    categorySlug: string | null;
+    uploaderName: string;
+  }[] = [];
+
+  if (hasDatabaseConfig()) {
+    try {
+      await ensureSeeded();
+
+      const [dbCategories, recentPublic] = await Promise.all([
+        db
+          .select({
+            id: documentCategories.id,
+            slug: documentCategories.slug,
+            name: documentCategories.name,
+            description: documentCategories.description,
+            publicCount: sql<number>`count(CASE WHEN ${documents.visibility} = 'public' AND ${documents.moderationStatus} = 'approved' THEN 1 END)::int`,
+            totalDownloads: sql<number>`coalesce(sum(CASE WHEN ${documents.visibility} = 'public' AND ${documents.moderationStatus} = 'approved' THEN ${documents.downloadCount} ELSE 0 END), 0)::int`,
+          })
+          .from(documentCategories)
+          .leftJoin(documents, eq(documents.categoryId, documentCategories.id))
+          .groupBy(documentCategories.id)
+          .orderBy(asc(documentCategories.sortOrder)),
+        db
+          .select({
+            id: documents.id,
+            title: documents.title,
+            description: documents.description,
+            subject: documents.subject,
+            courseCode: documents.courseCode,
+            university: documents.university,
+            semester: documents.semester,
+            fileName: documents.fileName,
+            mimeType: documents.mimeType,
+            fileSizeBytes: documents.fileSizeBytes,
+            pageCount: documents.pageCount,
+            visibility: documents.visibility,
+            thumbnailUrl: documents.thumbnailUrl,
+            downloadCount: documents.downloadCount,
+            viewCount: documents.viewCount,
+            createdAt: documents.createdAt,
+            categoryName: documentCategories.name,
+            categorySlug: documentCategories.slug,
+            uploaderName: profiles.displayName,
+          })
+          .from(documents)
+          .leftJoin(documentCategories, eq(documents.categoryId, documentCategories.id))
+          .leftJoin(profiles, eq(documents.ownerId, profiles.userId))
+          .where(sql`${documents.visibility} = 'public' AND ${documents.moderationStatus} = 'approved'`)
+          .orderBy(desc(documents.isFeatured), desc(documents.createdAt))
+          .limit(6),
+      ]);
+
+      if (dbCategories.length > 0) {
+        categories = dbCategories;
+      }
+      initialDocs = recentPublic.map((doc) => ({
+        ...doc,
+        createdAt: doc.createdAt.toISOString(),
+        uploaderName: doc.uploaderName ?? 'Student',
+      }));
+    } catch (error) {
+      console.error('HomePage database query failed (rendering fallback):', error);
+    }
+  }
 
   return (
     <div className="min-h-screen flex flex-col">

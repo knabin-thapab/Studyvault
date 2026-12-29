@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ChevronLeft, ChevronRight, Search, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Link2, Search, SlidersHorizontal, X } from 'lucide-react';
 import { DocumentCard, type DocumentSummary } from './document-card';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -40,6 +40,13 @@ export function ExploreBrowser({
 
   const [q, setQ] = useState(searchParams.get('q') ?? '');
   const [debouncedQ, setDebouncedQ] = useState(searchParams.get('q') ?? '');
+  const [scope, setScope] = useState<'all' | 'public' | 'vault'>(() => {
+    const paramScope = searchParams.get('scope');
+    if (paramScope === 'all' || paramScope === 'public' || paramScope === 'vault') {
+      return paramScope;
+    }
+    return basePath === '/search' ? 'all' : 'public';
+  });
   const [category, setCategory] = useState(searchParams.get('category') ?? '');
   const [university, setUniversity] = useState(searchParams.get('university') ?? '');
   const [semester, setSemester] = useState(searchParams.get('semester') ?? '');
@@ -47,6 +54,8 @@ export function ExploreBrowser({
   const [date, setDate] = useState(searchParams.get('date') ?? '');
   const [sort, setSort] = useState(searchParams.get('sort') ?? 'newest');
   const [page, setPage] = useState(Number(searchParams.get('page') ?? '1') || 1);
+
+  const effectiveScope: 'all' | 'public' | 'vault' = appUser ? scope : 'public';
 
   // Debounce live search input
   useEffect(() => {
@@ -67,7 +76,7 @@ export function ExploreBrowser({
     setLoading(true);
     setError(null);
     const params = new URLSearchParams();
-    params.set('scope', 'public');
+    params.set('scope', effectiveScope);
     params.set('page', String(page));
     params.set('pageSize', '12');
     params.set('sort', sort);
@@ -91,7 +100,7 @@ export function ExploreBrowser({
     } finally {
       setLoading(false);
     }
-  }, [appUser, category, date, debouncedQ, page, semester, size, sort, university]);
+  }, [appUser, category, date, debouncedQ, effectiveScope, page, semester, size, sort, university]);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -103,6 +112,7 @@ export function ExploreBrowser({
     const next = new URLSearchParams();
     const values = {
       q: q.trim(),
+      scope: effectiveScope,
       category,
       university: university.trim(),
       semester: semester.trim(),
@@ -113,7 +123,12 @@ export function ExploreBrowser({
       ...Object.fromEntries(Object.entries(overrides).map(([k, v]) => [k, String(v)])),
     };
     Object.entries(values).forEach(([k, v]) => {
-      if (v && !(k === 'page' && v === '1') && !(k === 'sort' && v === 'newest')) {
+      if (
+        v &&
+        !(k === 'page' && v === '1') &&
+        !(k === 'sort' && v === 'newest') &&
+        !(k === 'scope' && ((basePath === '/search' && v === 'all') || (basePath !== '/search' && v === 'public')))
+      ) {
         next.set(k, v);
       }
     });
@@ -123,9 +138,15 @@ export function ExploreBrowser({
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setDebouncedQ(q.trim());
+    const trimmed = q.trim();
+    if (/^(https?:\/\/|www\.)\S+/i.test(trimmed)) {
+      const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      router.push(`/download?url=${encodeURIComponent(normalized)}`);
+      return;
+    }
+    setDebouncedQ(trimmed);
     setPage(1);
-    applyUrlSync({ page: 1, q: q.trim() });
+    applyUrlSync({ page: 1, q: trimmed });
   };
 
   const handleReset = () => {
@@ -230,7 +251,7 @@ export function ExploreBrowser({
         <p className="text-sm text-[#66615B] dark:text-[#A8A29E]">{subheading}</p>
       </div>
 
-      {/* Live Search + Filter Toggle */}
+      {/* Live Search + Filter Toggle + External Link Shortcut */}
       <form onSubmit={handleSearchSubmit} className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#78716C]" />
@@ -240,7 +261,7 @@ export function ExploreBrowser({
               setQ(e.target.value);
               setPage(1);
             }}
-            placeholder="Search title, subject, university, or course code…"
+            placeholder="Search PDFs, notes, university — or paste an external link…"
             className="pl-10 h-11 bg-white dark:bg-[#181817]"
           />
           {q && (
@@ -270,10 +291,59 @@ export function ExploreBrowser({
             <span>Filters</span>
           </Button>
           <Button type="submit" className="h-11">
-            Search
+            {/^(https?:\/\/|www\.)\S+/i.test(q.trim()) ? (
+              <>
+                <Link2 className="h-4 w-4" />
+                <span>Get PDF</span>
+              </>
+            ) : (
+              'Search'
+            )}
           </Button>
         </div>
       </form>
+
+      {/* Signed-in Scope Switcher (Search Vault + Public together) */}
+      {appUser && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1 rounded-lg bg-[#F2F0EB] p-1 text-xs font-medium dark:bg-[#222220]">
+            {(
+              [
+                ['all', 'All PDFs'],
+                ['public', 'Public'],
+                ['vault', 'My Vault'],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => {
+                  setScope(k);
+                  setPage(1);
+                  applyUrlSync({ scope: k, page: 1 });
+                }}
+                className={`rounded-md px-3 py-1.5 transition-colors ${
+                  effectiveScope === k
+                    ? 'bg-white text-[#1C1917] shadow-sm dark:bg-[#181817] dark:text-[#F5F5F4]'
+                    : 'text-[#57534E] hover:text-[#1C1917] dark:text-[#A8A29E]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => router.push('/download')}
+            className="text-xs text-[#1E3A8A] dark:text-[#60A5FA]"
+          >
+            <Link2 className="h-3.5 w-3.5" />
+            Paste external link
+          </Button>
+        </div>
+      )}
 
       {/* Modern Icon Category Tabs with Real Live Counts */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">

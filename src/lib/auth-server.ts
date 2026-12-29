@@ -37,16 +37,48 @@ function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
-export async function verifyBearerRequest(
+class AccountSyncError extends Error {
+  status: number;
+  constructor(message: string, status = 500, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'AccountSyncError';
+    this.status = status;
+  }
+}
+
+function getErrorMeta(error: unknown): { code?: string; message: string } {
+  const err = error as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+  const code = err?.code ?? err?.cause?.code;
+  const message =
+    typeof err?.message === 'string' && err.message
+      ? err.message
+      : typeof err?.cause?.message === 'string'
+      ? err.cause.message
+      : 'Unknown error';
+  return { code, message };
+}
+
+function isUniqueEmailViolation(error: unknown): boolean {
+  const err = error as { code?: string; constraint?: string; message?: string; cause?: { code?: string; constraint?: string; message?: string } };
+  const code = err?.code ?? err?.cause?.code;
+  const constraint = err?.constraint ?? err?.cause?.constraint ?? '';
+  const message = err?.message ?? err?.cause?.message ?? '';
+  return code === '23505' && (constraint.includes('email') || message.includes('email'));
+}
+
+export async function verifyBearerRequestDetailed(
   req: Request
-): Promise<DecodedIdToken | null> {
+): Promise<
+  | { ok: true; decoded: DecodedIdToken }
+  | { ok: false; status: number; error: string }
+> {
   const authHeader = req.headers.get('authorization');
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return null;
+    return { ok: false, status: 401, error: 'Authentication required.' };
   }
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token || isAdminBearerToken(token)) {
-    return null;
+    return { ok: false, status: 401, error: 'Authentication required.' };
   }
 
   const cache = getTokenCache();
@@ -54,7 +86,7 @@ export async function verifyBearerRequest(
   const now = Date.now();
   const cached = cache.get(key);
   if (cached && cached.expiresAtMs > now) {
-    return cached.decoded;
+    return { ok: true, decoded: cached.decoded };
   }
 
   try {
@@ -68,12 +100,38 @@ export async function verifyBearerRequest(
       }
       cache.set(key, { decoded, expiresAtMs });
     }
-    return decoded;
+    return { ok: true, decoded };
   } catch (error) {
     cache.delete(key);
-    console.error('Error verifying Firebase ID token:', error);
-    return null;
+    const meta = getErrorMeta(error);
+    console.error('Error verifying Firebase ID token:', meta);
+    if (meta.code === 'auth/id-token-expired') {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Your sign-in session expired. Please try again.',
+      };
+    }
+    if (meta.code === 'auth/id-token-revoked') {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Your session was revoked. Please sign in again.',
+      };
+    }
+    return {
+      ok: false,
+      status: 401,
+      error: 'Could not verify your sign-in token. Please sign out and sign in again.',
+    };
   }
+}
+
+export async function verifyBearerRequest(
+  req: Request
+): Promise<DecodedIdToken | null> {
+  const result = await verifyBearerRequestDetailed(req);
+  return result.ok ? result.decoded : null;
 }
 
 function getConfiguredAdminEmails(): Set<string> {
@@ -83,6 +141,42 @@ function getConfiguredAdminEmails(): Set<string> {
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean)
+  );
+}
+
+async function reconcileExistingEmailUser(
+  decoded: DecodedIdToken,
+  email: string
+): Promise<typeof users.$inferSelect | null> {
+  const existingByEmail = await db
+    .select()
+    .from(users)
+    .where(eq(users.email, email))
+    .limit(1);
+
+  const match = existingByEmail[0];
+  if (!match) return null;
+
+  if (match.uid === decoded.uid) {
+    return match;
+  }
+
+  // Only re-link an existing email record when Firebase confirms the email is verified.
+  if (decoded.email_verified === true) {
+    const relinked = await db
+      .update(users)
+      .set({
+        uid: decoded.uid,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, match.id))
+      .returning();
+    return relinked[0] ?? match;
+  }
+
+  throw new AccountSyncError(
+    'An account with this email already exists. Verify your email or sign in with your original method.',
+    409
   );
 }
 
@@ -116,29 +210,62 @@ export async function syncUserFromToken(
       const configuredAdmins = getConfiguredAdminEmails();
       const shouldBeAdmin = configuredAdmins.has(email);
 
-      const inserted = await db
-        .insert(users)
-        .values({
-          uid: decoded.uid,
-          email,
-          role: shouldBeAdmin ? 'admin' : 'student',
-        })
-        .onConflictDoUpdate({
-          target: users.uid,
-          set: {
+      try {
+        const inserted = await db
+          .insert(users)
+          .values({
+            uid: decoded.uid,
             email,
-            updatedAt: new Date(),
-          },
-        })
-        .returning();
-      dbUser = inserted[0];
+            role: shouldBeAdmin ? 'admin' : 'student',
+          })
+          .onConflictDoUpdate({
+            target: users.uid,
+            set: {
+              email,
+              updatedAt: new Date(),
+            },
+          })
+          .returning();
+        dbUser = inserted[0];
+      } catch (insertError) {
+        if (isUniqueEmailViolation(insertError)) {
+          const reconciled = await reconcileExistingEmailUser(decoded, email);
+          if (reconciled) {
+            dbUser = reconciled;
+          } else {
+            throw insertError;
+          }
+        } else {
+          throw insertError;
+        }
+      }
     } else if (dbUser.email !== email) {
-      const updated = await db
-        .update(users)
-        .set({ email, updatedAt: new Date() })
-        .where(eq(users.id, dbUser.id))
-        .returning();
-      dbUser = updated[0];
+      try {
+        const updated = await db
+          .update(users)
+          .set({ email, updatedAt: new Date() })
+          .where(eq(users.id, dbUser.id))
+          .returning();
+        dbUser = updated[0];
+      } catch (updateError) {
+        if (isUniqueEmailViolation(updateError)) {
+          // Keep existing user row rather than failing sign-in on duplicate email update.
+          console.warn('Skipped email update due to duplicate email conflict:', {
+            userId: dbUser.id,
+          });
+        } else {
+          throw updateError;
+        }
+      }
+    }
+
+    if (!profile) {
+      const refetchExisting = await db
+        .select()
+        .from(profiles)
+        .where(eq(profiles.userId, dbUser.id))
+        .limit(1);
+      profile = refetchExisting[0] ?? null;
     }
 
     if (!profile) {
@@ -164,8 +291,15 @@ export async function syncUserFromToken(
 
     return { decoded, user: dbUser, profile };
   } catch (error) {
-    console.error('Database user synchronization failed:', error);
-    throw new Error('Unable to verify account right now.', { cause: error });
+    if (error instanceof AccountSyncError) {
+      throw error;
+    }
+    console.error('Database user synchronization failed:', getErrorMeta(error));
+    throw new AccountSyncError(
+      'Database is temporarily unavailable while syncing your account. Please retry.',
+      500,
+      { cause: error }
+    );
   }
 }
 
@@ -187,12 +321,12 @@ export async function requireAuthContext(
   | { ok: true; ctx: AuthenticatedContext }
   | { ok: false; status: number; error: string }
 > {
-  const decoded = await verifyBearerRequest(req);
-  if (!decoded) {
-    return { ok: false, status: 401, error: 'Authentication required.' };
+  const verified = await verifyBearerRequestDetailed(req);
+  if (!verified.ok) {
+    return verified;
   }
   try {
-    const ctx = await syncUserFromToken(decoded);
+    const ctx = await syncUserFromToken(verified.decoded);
     if (ctx.user.isSuspended) {
       return {
         ok: false,
@@ -201,11 +335,18 @@ export async function requireAuthContext(
       };
     }
     return { ok: true, ctx };
-  } catch {
+  } catch (error) {
+    if (error instanceof AccountSyncError) {
+      return {
+        ok: false,
+        status: error.status,
+        error: error.message,
+      };
+    }
     return {
       ok: false,
       status: 500,
-      error: 'Unable to load account details.',
+      error: 'Unable to load account details. Please retry.',
     };
   }
 }

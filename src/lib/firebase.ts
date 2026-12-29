@@ -38,17 +38,18 @@ export {
   updatePassword,
 };
 
-export async function getIdTokenOrNull(): Promise<string | null> {
+export async function getIdTokenOrNull(forceRefresh = false): Promise<string | null> {
   await auth.authStateReady();
   const user = auth.currentUser;
   if (!user) return null;
-  return user.getIdToken();
+  return user.getIdToken(forceRefresh);
 }
 
 export async function authFetch(
   input: string,
   init: RequestInit = {},
-  requireAuth = true
+  requireAuth = true,
+  forceTokenRefresh = false
 ): Promise<Response> {
   await auth.authStateReady();
   const user = auth.currentUser;
@@ -57,7 +58,7 @@ export async function authFetch(
   }
   const headers = new Headers(init.headers);
   if (user) {
-    const token = await user.getIdToken();
+    const token = await user.getIdToken(forceTokenRefresh);
     headers.set('Authorization', `Bearer ${token}`);
   }
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {

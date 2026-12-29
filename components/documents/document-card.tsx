@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import { Bookmark, Download, Eye, FileText, Globe, Link2, Lock } from 'lucide-react';
+import { Bookmark, Check, Download, Eye, FileText, Globe, Link2, Lock, Share2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatBytes, formatDate, getSubjectThumbnail } from '../../src/lib/format';
 import { authFetch } from '../../src/lib/firebase';
@@ -45,6 +45,7 @@ export function DocumentCard({
   const { appUser } = useAuth();
   const [favorited, setFavorited] = useState(Boolean(doc.isFavorited));
   const [favPending, setFavPending] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
 
   const thumb =
@@ -80,6 +81,47 @@ export function DocumentCard({
     }
   };
 
+  const handleCopyShareLink = async (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const url = `${window.location.origin}/documents/${doc.id}`;
+    let ok = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(url);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        const input = document.createElement('textarea');
+        input.value = url;
+        input.setAttribute('readonly', '');
+        input.style.position = 'fixed';
+        input.style.opacity = '0';
+        document.body.appendChild(input);
+        input.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(input);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+      toast.success(
+        doc.visibility === 'private'
+          ? 'Link copied (only you and invited users can open it).'
+          : 'Share link copied.'
+      );
+    } else {
+      toast.error('Could not copy link. Please copy it from the document page.');
+    }
+  };
+
   const visibilityLabel =
     doc.visibility === 'private'
       ? 'Private'
@@ -91,7 +133,7 @@ export function DocumentCard({
     doc.visibility === 'private' ? Lock : doc.visibility === 'unlisted' ? Link2 : Globe;
 
   return (
-    <article className="group flex flex-col overflow-hidden rounded-lg border border-[#E4E0D8] bg-white transition-colors hover:border-[#C8C2B6] dark:border-[#2E2D2A] dark:bg-[#181817] dark:hover:border-[#44403C]">
+    <article className="group flex flex-col overflow-hidden rounded-lg border border-[#E4E0D8] bg-white shadow-sm will-change-transform transition-all duration-200 ease-out hover:-translate-y-0.5 hover:scale-[1.015] hover:border-[#C8C2B6] hover:shadow-lg dark:border-[#2E2D2A] dark:bg-[#181817] dark:hover:border-[#44403C] dark:hover:shadow-black/40">
       {!compact && (
         <Link
           href={`/documents/${doc.id}`}
@@ -176,16 +218,29 @@ export function DocumentCard({
             <Link
               href={`/viewer/${doc.id}`}
               aria-label={`Preview ${doc.title}`}
-              className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#57534E] hover:bg-[#F2F0EB] hover:text-[#1C1917] dark:text-[#A8A29E] dark:hover:bg-[#222220] dark:hover:text-[#F5F5F4]"
+              className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#57534E] hover:bg-[#F2F0EB] hover:text-[#1C1917] transition-colors dark:text-[#A8A29E] dark:hover:bg-[#222220] dark:hover:text-[#F5F5F4]"
             >
               <Eye className="h-4 w-4" />
             </Link>
             <button
               type="button"
+              onClick={handleCopyShareLink}
+              aria-label={`Copy share link for ${doc.title}`}
+              title="Copy share link"
+              className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#57534E] hover:bg-[#F2F0EB] hover:text-[#1E3A8A] transition-colors dark:text-[#A8A29E] dark:hover:bg-[#222220] dark:hover:text-[#60A5FA]"
+            >
+              {copied ? (
+                <Check className="h-4 w-4 text-[#16A34A] dark:text-[#4ADE80]" />
+              ) : (
+                <Share2 className="h-4 w-4" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={handleToggleFavorite}
               disabled={favPending}
               aria-label={favorited ? 'Remove from favorites' : 'Save to favorites'}
-              className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#57534E] hover:bg-[#F2F0EB] hover:text-[#1E3A8A] dark:text-[#A8A29E] dark:hover:bg-[#222220] dark:hover:text-[#60A5FA]"
+              className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#57534E] hover:bg-[#F2F0EB] hover:text-[#1E3A8A] transition-colors dark:text-[#A8A29E] dark:hover:bg-[#222220] dark:hover:text-[#60A5FA]"
             >
               <Bookmark
                 className={`h-4 w-4 ${favorited ? 'fill-[#1E3A8A] text-[#1E3A8A] dark:fill-[#60A5FA] dark:text-[#60A5FA]' : ''}`}

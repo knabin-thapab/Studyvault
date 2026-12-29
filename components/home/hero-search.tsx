@@ -6,29 +6,43 @@ import { Link2, Search } from 'lucide-react';
 import { Input } from '../ui/input';
 import { Button } from '../ui/button';
 
-export function HeroSearch() {
+function looksLikeUrl(value: string): boolean {
+  return /^(https?:\/\/|www\.)\S+/i.test(value);
+}
+
+export function HeroSearch({
+  defaultMode = 'link',
+  fullWidth = false,
+}: {
+  defaultMode?: 'link' | 'search';
+  fullWidth?: boolean;
+}) {
   const router = useRouter();
-  const [mode, setMode] = useState<'link' | 'search'>('link');
+  const [mode, setMode] = useState<'link' | 'search'>(defaultMode);
   const [query, setQuery] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = query.trim();
+    if (trimmed && looksLikeUrl(trimmed)) {
+      const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      router.push(`/download?url=${encodeURIComponent(normalized)}`);
+      return;
+    }
     if (mode === 'link') {
       router.push(trimmed ? `/download?url=${encodeURIComponent(trimmed)}` : '/download');
     } else {
-      router.push(trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : '/explore');
+      router.push(trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : '/search');
     }
   };
 
   return (
-    <div className="w-full max-w-xl space-y-2.5">
+    <div className={`w-full space-y-2.5 ${fullWidth ? 'max-w-none' : 'max-w-xl'}`}>
       <div className="inline-flex items-center gap-1 rounded-md bg-[#F2F0EB] p-1 dark:bg-[#222220]">
         <button
           type="button"
           onClick={() => {
             setMode('link');
-            setQuery('');
           }}
           className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
             mode === 'link'
@@ -43,7 +57,6 @@ export function HeroSearch() {
           type="button"
           onClick={() => {
             setMode('search');
-            setQuery('');
           }}
           className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
             mode === 'search'
@@ -68,14 +81,18 @@ export function HeroSearch() {
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
               mode === 'link'
-                ? 'Paste PDF or Chrome link…'
-                : 'Search title, subject, or code…'
+                ? 'Paste Drive, Dropbox, GitHub, arXiv, or Chrome link…'
+                : 'Search PDFs, notes, subject, code — or paste a link…'
             }
             className="h-11 pl-10 bg-white dark:bg-[#181817]"
           />
         </div>
-        <Button type="submit" size="lg" className="h-11">
-          {mode === 'link' ? 'Get PDF' : 'Search'}
+        <Button type="submit" size="lg" className="h-11 shrink-0">
+          {query.trim() && looksLikeUrl(query.trim())
+            ? 'Get PDF'
+            : mode === 'link'
+            ? 'Get PDF'
+            : 'Search'}
         </Button>
       </form>
     </div>

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
@@ -349,6 +350,13 @@ export default function UploadPage() {
             Import Direct URL
           </button>
         </div>
+
+        <p className="text-xs text-[#66615B] dark:text-[#A8A29E]">
+          Just want to view a file once without uploading?{' '}
+          <Link href="/open" className="font-medium text-[#1E3A8A] hover:underline dark:text-[#60A5FA]">
+            Quick Open PDF
+          </Link>
+        </p>
 
         {error && (
           <div className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm text-[#991B1B] dark:border-[#7F1D1D] dark:bg-[#450A0A]/40 dark:text-[#FCA5A5]">

@@ -346,6 +346,31 @@ export const documentAnnotations = pgTable(
   ]
 );
 
+export const documentSummaries = pgTable(
+  'document_summaries',
+  {
+    id: serial('id').primaryKey(),
+    documentId: integer('document_id')
+      .references(() => documents.id, { onDelete: 'cascade' })
+      .notNull(),
+    language: text('language').notNull().default('en'), // 'en' | 'ne'
+    overview: text('overview').notNull().default(''),
+    keyPointsJson: text('key_points_json').notNull().default('[]'),
+    definitionsJson: text('definitions_json').notNull().default('[]'),
+    examTopicsJson: text('exam_topics_json').notNull().default('[]'),
+    modelUsed: text('model_used').notNull().default(''),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_doc_summaries_doc_lang').on(table.documentId, table.language),
+    index('idx_doc_summaries_doc_id').on(table.documentId),
+  ]
+);
+
 // Relations
 export const usersRelations = relations(users, ({ one, many }) => ({
   profile: one(profiles, { fields: [users.id], references: [profiles.userId] }),
@@ -355,6 +380,7 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   downloads: many(downloads),
   recentViews: many(recentViews),
   annotations: many(documentAnnotations),
+  summaries: many(documentSummaries),
 }));
 
 export const documentsRelations = relations(documents, ({ one, many }) => ({
@@ -372,4 +398,5 @@ export const documentsRelations = relations(documents, ({ one, many }) => ({
   favorites: many(favorites),
   reports: many(reports),
   annotations: many(documentAnnotations),
+  summaries: many(documentSummaries),
 }));

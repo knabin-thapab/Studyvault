@@ -1,12 +1,13 @@
 import Link from 'next/link';
 import { asc, desc, eq, sql } from 'drizzle-orm';
-import { Upload } from 'lucide-react';
+import { FileText, Upload } from 'lucide-react';
 import { db, hasDatabaseConfig } from '../src/db/index.ts';
 import { documentCategories, documents, profiles } from '../src/db/schema.ts';
 import { DEFAULT_CATEGORIES, ensureSeeded } from '../src/lib/seed.ts';
 import { SiteHeader } from '../components/layout/site-header';
 import { SiteFooter } from '../components/layout/site-footer';
 import { HeroSearch } from '../components/home/hero-search';
+import { HomeAuthRedirect } from '../components/home/home-auth-redirect';
 import { PublicLibrarySection } from '../components/home/public-library-section';
 import { Button } from '../components/ui/button';
 
@@ -114,6 +115,7 @@ export default async function HomePage() {
 
   return (
     <div className="min-h-screen flex flex-col">
+      <HomeAuthRedirect />
       <SiteHeader />
 
       <main className="flex-1">
@@ -128,7 +130,13 @@ export default async function HomePage() {
                 Direct PDF links, Drive, Dropbox, GitHub, and arXiv — or upload notes to your private vault.
               </p>
               <HeroSearch />
-              <div className="flex flex-wrap items-center gap-4 pt-1 text-sm">
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-sm">
+                <Button asChild size="sm">
+                  <Link href="/open">
+                    <FileText className="h-4 w-4" />
+                    Open Local PDF
+                  </Link>
+                </Button>
                 <Button asChild variant="outline" size="sm">
                   <Link href="/upload">
                     <Upload className="h-4 w-4" />

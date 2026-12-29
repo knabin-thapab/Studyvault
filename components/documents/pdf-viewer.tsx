@@ -19,6 +19,7 @@ import {
   Square,
   StickyNote,
   Trash2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -37,6 +38,7 @@ import {
 } from './pdf-annotation-layer';
 
 import { HtmlViewer } from './html-viewer';
+import { ViewerAiButton, ViewerAiDrawer } from './viewer-ai-drawer';
 import { isHtmlDocument } from '../../src/lib/html-utils';
 
 interface PdfViewerProps {
@@ -203,9 +205,10 @@ function ContinuousPageCanvas({
         const page = await pdfDoc.getPage(pageNumber);
         if (cancelled) return;
         const baseViewport = page.getViewport({ scale: 1, rotation });
+        const horizontalPadding = containerWidth < 640 ? 16 : 56;
         const responsiveFit = Math.min(
           1.5,
-          Math.max(0.55, (containerWidth - 56) / baseViewport.width)
+          Math.max(0.35, (containerWidth - horizontalPadding) / baseViewport.width)
         );
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const viewport = page.getViewport({ scale: responsiveFit * scale * dpr, rotation });
@@ -268,6 +271,7 @@ export function PdfViewer(props: PdfViewerProps) {
   if (isHtmlDocument({ mimeType: props.mimeType, fileName: props.fileName })) {
     return (
       <HtmlViewer
+        documentId={props.documentId}
         previewUrl={props.previewUrl}
         downloadUrl={props.downloadUrl}
         title={props.title}
@@ -296,25 +300,48 @@ function PdfCanvasViewer({
 }: PdfViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const contentStageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const renderTaskRef = useRef<PdfRenderTaskLike | null>(null);
+  const pinchStateRef = useRef<{
+    startDist: number;
+    startScale: number;
+    lastRatio: number;
+    active: boolean;
+  }>({ startDist: 0, startScale: 1, lastRatio: 1, active: false });
+  const swipeStateRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    active: boolean;
+  }>({ startX: 0, startY: 0, startTime: 0, active: false });
+  const lastTapRef = useRef<{ time: number; x: number; y: number }>({
+    time: 0,
+    x: 0,
+    y: 0,
+  });
 
   const [pdfDoc, setPdfDoc] = useState<PdfDocLike | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [pageNum, setPageNum] = useState(1);
   const [pageInput, setPageInput] = useState('1');
-  const [scale, setScale] = useState(1.1);
+  const [scale, setScale] = useState(1.0);
   const [rotation, setRotation] = useState(0);
   const [viewMode, setViewMode] = useState<'single' | 'scroll'>('single');
   const [showThumbs, setShowThumbs] = useState(false);
   const [showNotesPanel, setShowNotesPanel] = useState(false);
+  const [showAiDrawer, setShowAiDrawer] = useState(false);
+  const [hasSavedAiSummary, setHasSavedAiSummary] = useState(false);
+  const [showMobileTools, setShowMobileTools] = useState(false);
   const [notesFilter, setNotesFilter] = useState<'all' | 'highlight' | 'note'>('all');
   const [thumbs, setThumbs] = useState<{ page: number; dataUrl: string }[]>([]);
   const [containerWidth, setContainerWidth] = useState(820);
   const [loading, setLoading] = useState(true);
   const [rendering, setRendering] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const [cssFullscreen, setCssFullscreen] = useState(false);
+  const isFullscreen = nativeFullscreen || cssFullscreen;
 
   // Annotation state
   const [tool, setTool] = useState<AnnotationTool>('select');
@@ -322,6 +349,44 @@ function PdfCanvasViewer({
   const [annotations, setAnnotations] = useState<PdfAnnotation[]>([]);
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | number | null>(null);
   const [singleTextItems, setSingleTextItems] = useState<TextOverlayItem[]>([]);
+
+  // On mobile viewports, default to continuous scroll & fit-width for comfortable thumb reading
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      queueMicrotask(() => {
+        setViewMode('scroll');
+        setScale(1.0);
+      });
+    }
+  }, []);
+
+  // Check if a saved AI summary exists in PostgreSQL for this document
+  useEffect(() => {
+    if (!documentId) return;
+    let active = true;
+    async function checkSavedSummary() {
+      try {
+        const qs = shareToken ? `?token=${encodeURIComponent(shareToken)}` : '';
+        const url = `/api/documents/${documentId}/summary${qs}`;
+        const res = isAuthenticated
+          ? await authFetch(url, { cache: 'no-store' })
+          : await fetch(url, { cache: 'no-store' });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          summaries?: { en?: unknown; ne?: unknown };
+        };
+        if (active) {
+          setHasSavedAiSummary(Boolean(data.summaries?.en || data.summaries?.ne));
+        }
+      } catch {
+        // Non-fatal: AI drawer will retry when opened
+      }
+    }
+    void checkSavedSummary();
+    return () => {
+      active = false;
+    };
+  }, [documentId, isAuthenticated, shareToken]);
 
   const useCloudAnnotations = Boolean(documentId && isAuthenticated);
   const localKey = useMemo(() => {
@@ -530,7 +595,11 @@ function PdfCanvasViewer({
       try {
         const page = await targetDoc.getPage(targetPage);
         const baseViewport = page.getViewport({ scale: 1, rotation: targetRotation });
-        const responsiveFit = Math.min(1.5, Math.max(0.55, (width - 48) / baseViewport.width));
+        const horizontalPadding = width < 640 ? 16 : 48;
+        const responsiveFit = Math.min(
+          1.5,
+          Math.max(0.35, (width - horizontalPadding) / baseViewport.width)
+        );
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const viewport = page.getViewport({
           scale: responsiveFit * targetScale * dpr,
@@ -677,6 +746,7 @@ function PdfCanvasViewer({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (showAiDrawer) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'ArrowRight' && pageNum < numPages) {
@@ -690,28 +760,139 @@ function PdfCanvasViewer({
       } else if (e.key === 'Escape') {
         setActiveAnnotationId(null);
         setTool('select');
+        setCssFullscreen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [goPage, numPages, pageNum]);
+  }, [goPage, numPages, pageNum, showAiDrawer]);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => setNativeFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  useEffect(() => {
+    if (!cssFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [cssFullscreen]);
+
   const toggleFullscreen = async () => {
-    if (!containerRef.current) return;
-    try {
-      if (!document.fullscreenElement) {
-        await containerRef.current.requestFullscreen();
-      } else {
+    if (cssFullscreen) {
+      setCssFullscreen(false);
+      return;
+    }
+    if (document.fullscreenElement) {
+      try {
         await document.exitFullscreen();
+      } catch {
+        // Ignore
       }
-    } catch {
-      // Fullscreen unavailable in restricted frame
+      return;
+    }
+    const el = containerRef.current;
+    if (el && typeof el.requestFullscreen === 'function') {
+      try {
+        await el.requestFullscreen();
+        return;
+      } catch {
+        // Fallback to CSS 100dvh fullscreen (common on Android Chrome & iframes)
+      }
+    }
+    setCssFullscreen(true);
+  };
+
+  // Real mobile Chrome touch gestures: two-finger pinch zoom, double-tap zoom, swipe page flip
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStateRef.current = {
+        startDist: Math.max(1, Math.hypot(dx, dy)),
+        startScale: scale,
+        lastRatio: 1,
+        active: true,
+      };
+      swipeStateRef.current.active = false;
+      return;
+    }
+    if (e.touches.length === 1 && tool === 'select') {
+      const t = e.touches[0];
+      const now = Date.now();
+      const prev = lastTapRef.current;
+      if (
+        now - prev.time < 280 &&
+        Math.hypot(t.clientX - prev.x, t.clientY - prev.y) < 28 &&
+        !pinchStateRef.current.active
+      ) {
+        // Double-tap toggles comfortable zoom vs fit-width
+        lastTapRef.current = { time: 0, x: 0, y: 0 };
+        setScale((s) => (s > 1.25 ? 1.0 : 1.65));
+        return;
+      }
+      lastTapRef.current = { time: now, x: t.clientX, y: t.clientY };
+
+      if (viewMode === 'single' && scale <= 1.15) {
+        swipeStateRef.current = {
+          startX: t.clientX,
+          startY: t.clientY,
+          startTime: now,
+          active: true,
+        };
+      }
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2 && pinchStateRef.current.active) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const rawRatio = dist / pinchStateRef.current.startDist;
+      const clampedScale = Math.min(2.6, Math.max(0.6, pinchStateRef.current.startScale * rawRatio));
+      const appliedRatio = clampedScale / pinchStateRef.current.startScale;
+      pinchStateRef.current.lastRatio = appliedRatio;
+      if (contentStageRef.current) {
+        contentStageRef.current.style.transformOrigin = 'center top';
+        contentStageRef.current.style.transform = `scale(${appliedRatio})`;
+      }
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (pinchStateRef.current.active && e.touches.length < 2) {
+      const committed = Number(
+        Math.min(2.6, Math.max(0.6, pinchStateRef.current.startScale * pinchStateRef.current.lastRatio)).toFixed(2)
+      );
+      pinchStateRef.current.active = false;
+      pinchStateRef.current.lastRatio = 1;
+      if (contentStageRef.current) {
+        contentStageRef.current.style.transform = '';
+      }
+      if (Math.abs(committed - scale) >= 0.04) {
+        setScale(committed);
+      }
+      return;
+    }
+
+    if (swipeStateRef.current.active && e.changedTouches.length === 1) {
+      const touch = e.changedTouches[0];
+      const dx = touch.clientX - swipeStateRef.current.startX;
+      const dy = touch.clientY - swipeStateRef.current.startY;
+      const dt = Date.now() - swipeStateRef.current.startTime;
+      swipeStateRef.current.active = false;
+      if (dt < 450 && Math.abs(dx) > 55 && Math.abs(dy) < 48) {
+        if (dx < 0 && pageNum < numPages) {
+          goPage(pageNum + 1);
+        } else if (dx > 0 && pageNum > 1) {
+          goPage(pageNum - 1);
+        }
+      }
     }
   };
 
@@ -742,22 +923,178 @@ function PdfCanvasViewer({
     [annotations, notesFilter]
   );
 
+  const renderNotesContent = (isMobileOverlay: boolean) => (
+    <>
+      <div className="border-b border-[#E4E0D8] p-3.5 space-y-2.5 dark:border-[#2E2D2A]">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <h3 className="text-xs font-semibold text-[#1C1917] dark:text-[#F5F5F4]">
+              Notes &amp; Highlights
+            </h3>
+            <span className="text-[11px] text-[#78716C]">
+              {useCloudAnnotations ? 'Synced' : 'Local'}
+            </span>
+          </div>
+          {isMobileOverlay && (
+            <button
+              type="button"
+              onClick={() => setShowNotesPanel(false)}
+              aria-label="Close notes panel"
+              className="h-8 w-8 inline-flex items-center justify-center rounded-md hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-3 gap-1 rounded-md bg-[#F2F0EB] p-0.5 text-[11px] dark:bg-[#222220]">
+          {(['all', 'highlight', 'note'] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setNotesFilter(k)}
+              className={`rounded py-1.5 font-medium capitalize transition-colors ${
+                notesFilter === k
+                  ? 'bg-white text-[#1C1917] shadow-sm dark:bg-[#181817] dark:text-[#F5F5F4]'
+                  : 'text-[#57534E] dark:text-[#A8A29E]'
+              }`}
+            >
+              {k === 'all' ? 'All' : k === 'highlight' ? 'Marks' : 'Notes'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto divide-y divide-[#F2F0EB] dark:divide-[#262522]">
+        {visibleAnnotations.length === 0 ? (
+          <div className="p-6 text-center space-y-1.5 text-xs text-[#66615B] dark:text-[#A8A29E]">
+            <p>No annotations yet.</p>
+            <p className="text-[11px] opacity-80">
+              Select text to highlight or switch to Note mode and tap the page.
+            </p>
+          </div>
+        ) : (
+          visibleAnnotations.map((ann) => {
+            const meta = getColorMeta(ann.color);
+            return (
+              <div
+                key={ann.id}
+                onClick={() => {
+                  goPage(ann.pageNumber);
+                  setActiveAnnotationId(ann.id);
+                  if (isMobileOverlay) setShowNotesPanel(false);
+                }}
+                className={`group cursor-pointer p-3.5 space-y-1.5 hover:bg-[#FAF9F6] dark:hover:bg-[#222220]/60 transition-colors ${
+                  activeAnnotationId === ann.id ? 'bg-[#FAF9F6] dark:bg-[#222220]/60' : ''
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className={`h-2.5 w-2.5 rounded-full ${meta.swatch}`} />
+                    <span className="font-mono text-[11px] tabular-nums text-[#66615B] dark:text-[#A8A29E]">
+                      p.{ann.pageNumber}
+                    </span>
+                    <span className="text-[11px] text-[#78716C] capitalize">
+                      {ann.type}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Delete annotation"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleDeleteAnnotation(ann.id);
+                    }}
+                    className="opacity-80 md:opacity-0 md:group-hover:opacity-100 p-1.5 text-[#78716C] hover:text-[#B91C1C]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {ann.selectedText && (
+                  <p className="text-xs leading-snug text-[#44403C] line-clamp-2 dark:text-[#D6D3D1]">
+                    “{ann.selectedText}”
+                  </p>
+                )}
+                {ann.noteText && (
+                  <p className="text-xs leading-snug text-[#1C1917] dark:text-[#F5F5F4]">
+                    {ann.noteText}
+                  </p>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </>
+  );
+
+  const renderThumbsList = (isMobileOverlay: boolean) => (
+    <>
+      {isMobileOverlay && (
+        <div className="flex items-center justify-between pb-2 mb-2 border-b border-[#E4E0D8] dark:border-[#2E2D2A]">
+          <span className="text-xs font-semibold text-[#1C1917] dark:text-[#F5F5F4]">
+            Pages ({numPages})
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowThumbs(false)}
+            aria-label="Close pages drawer"
+            className="h-8 w-8 inline-flex items-center justify-center rounded-md hover:bg-[#EAE7E0] dark:hover:bg-[#222220]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+      {thumbs.length === 0 ? (
+        <p className="text-[11px] text-[#66615B] text-center py-6">Generating…</p>
+      ) : (
+        thumbs.map((t) => (
+          <button
+            key={t.page}
+            type="button"
+            onClick={() => {
+              goPage(t.page);
+              if (isMobileOverlay) setShowThumbs(false);
+            }}
+            className={`flex flex-col items-center gap-1 rounded p-1.5 transition-colors ${
+              pageNum === t.page
+                ? 'bg-[#1E3A8A]/10 ring-1 ring-[#1E3A8A] dark:bg-[#3B82F6]/20 dark:ring-[#3B82F6]'
+                : 'hover:bg-black/5 dark:hover:bg-white/5'
+            }`}
+          >
+            <img
+              src={t.dataUrl}
+              alt={`Thumbnail page ${t.page}`}
+              className="w-full rounded-sm bg-white shadow-sm"
+            />
+            <span className="text-[10px] font-mono tabular-nums text-[#57534E] dark:text-[#A8A29E]">
+              {t.page}
+            </span>
+          </button>
+        ))
+      )}
+    </>
+  );
+
   return (
     <motion.div
       ref={containerRef}
       layout
-      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
       className={`flex flex-col overflow-hidden border border-[#E4E0D8] bg-[#EAE7E0] dark:border-[#2E2D2A] dark:bg-[#0D0D0C] ${
-        isFullscreen ? 'rounded-none border-0' : 'rounded-lg'
+        cssFullscreen
+          ? 'fixed inset-0 z-[100] h-[100dvh] w-screen rounded-none border-0'
+          : nativeFullscreen
+          ? 'h-screen w-screen rounded-none border-0'
+          : 'rounded-lg h-[calc(100dvh-136px)] md:h-auto'
       }`}
     >
-      {/* Primary Toolbar */}
+      {/* Compact Primary Toolbar */}
       <motion.div
         layout
         transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E0D8] bg-white px-3 py-2 dark:border-[#2E2D2A] dark:bg-[#181817]"
+        className="flex items-center justify-between gap-1.5 border-b border-[#E4E0D8] bg-white px-2 sm:px-3 py-1.5 sm:py-2 dark:border-[#2E2D2A] dark:bg-[#181817] shrink-0"
       >
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1 min-w-0">
           <button
             type="button"
             onClick={() => setShowThumbs((v) => !v)}
@@ -771,16 +1108,18 @@ function PdfCanvasViewer({
           >
             <PanelLeft className="h-4 w-4" />
           </button>
+
+          {/* Desktop prev/next */}
           <button
             type="button"
             onClick={() => goPage(pageNum - 1)}
             disabled={pageNum <= 1 || loading}
             aria-label="Previous page"
-            className="h-9 w-9 inline-flex items-center justify-center rounded-md border border-[#E4E0D8] bg-white hover:bg-[#F2F0EB] disabled:opacity-40 dark:border-[#2E2D2A] dark:bg-[#181817] dark:hover:bg-[#222220]"
+            className="hidden md:inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#E4E0D8] bg-white hover:bg-[#F2F0EB] disabled:opacity-40 dark:border-[#2E2D2A] dark:bg-[#181817] dark:hover:bg-[#222220]"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
-          <form onSubmit={handlePageJump} className="flex items-center gap-1 text-xs font-mono tabular-nums">
+          <form onSubmit={handlePageJump} className="hidden md:flex items-center gap-1 text-xs font-mono tabular-nums">
             <input
               type="text"
               inputMode="numeric"
@@ -796,14 +1135,35 @@ function PdfCanvasViewer({
             onClick={() => goPage(pageNum + 1)}
             disabled={pageNum >= numPages || loading}
             aria-label="Next page"
-            className="h-9 w-9 inline-flex items-center justify-center rounded-md border border-[#E4E0D8] bg-white hover:bg-[#F2F0EB] disabled:opacity-40 dark:border-[#2E2D2A] dark:bg-[#181817] dark:hover:bg-[#222220]"
+            className="hidden md:inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#E4E0D8] bg-white hover:bg-[#F2F0EB] disabled:opacity-40 dark:border-[#2E2D2A] dark:bg-[#181817] dark:hover:bg-[#222220]"
           >
             <ChevronRight className="h-4 w-4" />
           </button>
+
+          {/* Mobile compact mode toggle */}
+          <button
+            type="button"
+            onClick={() => setViewMode((m) => (m === 'single' ? 'scroll' : 'single'))}
+            aria-label={viewMode === 'single' ? 'Continuous scroll' : 'Single page'}
+            title={viewMode === 'single' ? 'Switch to scroll mode' : 'Switch to single page'}
+            className="md:hidden h-9 px-2 inline-flex items-center gap-1 rounded-md text-xs font-medium bg-[#F2F0EB] text-[#1C1917] dark:bg-[#222220] dark:text-[#F5F5F4]"
+          >
+            {viewMode === 'single' ? (
+              <>
+                <Square className="h-3.5 w-3.5" />
+                <span>Page</span>
+              </>
+            ) : (
+              <>
+                <ScrollText className="h-3.5 w-3.5" />
+                <span>Scroll</span>
+              </>
+            )}
+          </button>
         </div>
 
-        {/* Annotation Tool Group */}
-        <div className="flex items-center gap-1 rounded-md bg-[#F2F0EB] p-1 dark:bg-[#222220]">
+        {/* Desktop Annotation Tool Group */}
+        <div className="hidden md:flex items-center gap-1 rounded-md bg-[#F2F0EB] p-1 dark:bg-[#222220]">
           <button
             type="button"
             onClick={() => setTool('select')}
@@ -867,14 +1227,37 @@ function PdfCanvasViewer({
           </div>
         </div>
 
-        {/* View / Zoom / Download Controls */}
-        <div className="flex items-center gap-1">
+        {/* Right Controls */}
+        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+          {/* Mobile collapsible Tools toggle */}
+          <button
+            type="button"
+            onClick={() => setShowMobileTools((v) => !v)}
+            aria-label="Toggle highlight and rotate tools"
+            className={`md:hidden h-9 w-9 inline-flex items-center justify-center rounded-md transition-colors ${
+              showMobileTools || tool !== 'select'
+                ? 'bg-[#F2F0EB] text-[#1E3A8A] dark:bg-[#222220] dark:text-[#60A5FA]'
+                : 'hover:bg-[#F2F0EB] dark:hover:bg-[#222220]'
+            }`}
+          >
+            <Highlighter className="h-4 w-4" />
+          </button>
+
+          {documentId && (
+            <ViewerAiButton
+              hasSaved={hasSavedAiSummary}
+              active={showAiDrawer}
+              compact
+              onClick={() => setShowAiDrawer(true)}
+            />
+          )}
+
           <button
             type="button"
             onClick={() => setShowNotesPanel((v) => !v)}
             aria-label="Toggle notes and highlights panel"
             title="Notes & Highlights"
-            className={`h-9 px-2 inline-flex items-center gap-1.5 rounded-md text-xs font-medium transition-colors ${
+            className={`h-9 px-2 inline-flex items-center gap-1 rounded-md text-xs font-medium transition-colors ${
               showNotesPanel
                 ? 'bg-[#F2F0EB] text-[#1E3A8A] dark:bg-[#222220] dark:text-[#60A5FA]'
                 : 'hover:bg-[#F2F0EB] dark:hover:bg-[#222220]'
@@ -883,12 +1266,13 @@ function PdfCanvasViewer({
             <MessageSquareText className="h-4 w-4" />
             <span className="font-mono tabular-nums">{annotations.length}</span>
           </button>
+
           <button
             type="button"
             onClick={() => setViewMode((m) => (m === 'single' ? 'scroll' : 'single'))}
             aria-label={viewMode === 'single' ? 'Continuous scroll' : 'Single page'}
             title={viewMode === 'single' ? 'Scroll mode' : 'Single page'}
-            className="h-9 px-2 inline-flex items-center gap-1 rounded-md text-xs font-medium hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
+            className="hidden md:inline-flex h-9 px-2 items-center gap-1 rounded-md text-xs font-medium hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
           >
             {viewMode === 'single' ? (
               <ScrollText className="h-4 w-4" />
@@ -896,16 +1280,17 @@ function PdfCanvasViewer({
               <Square className="h-4 w-4" />
             )}
           </button>
+
           <motion.button
             type="button"
             whileTap={{ scale: 0.88 }}
             onClick={() => setScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
             aria-label="Zoom out"
-            className="h-9 w-9 inline-flex items-center justify-center rounded-md hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
+            className="hidden md:inline-flex h-9 w-9 items-center justify-center rounded-md hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
           >
             <ZoomOut className="h-4 w-4" />
           </motion.button>
-          <div className="hidden sm:flex w-11 h-6 items-center justify-center overflow-hidden">
+          <div className="hidden md:flex w-11 h-6 items-center justify-center overflow-hidden">
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.span
                 key={Math.round(scale * 100)}
@@ -922,9 +1307,9 @@ function PdfCanvasViewer({
           <motion.button
             type="button"
             whileTap={{ scale: 0.88 }}
-            onClick={() => setScale((s) => Math.min(2.4, Number((s + 0.15).toFixed(2))))}
+            onClick={() => setScale((s) => Math.min(2.6, Number((s + 0.15).toFixed(2))))}
             aria-label="Zoom in"
-            className="h-9 w-9 inline-flex items-center justify-center rounded-md hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
+            className="hidden md:inline-flex h-9 w-9 items-center justify-center rounded-md hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
           >
             <ZoomIn className="h-4 w-4" />
           </motion.button>
@@ -933,7 +1318,7 @@ function PdfCanvasViewer({
             whileTap={{ scale: 0.9, rotate: 45 }}
             onClick={() => setRotation((r) => (r + 90) % 360)}
             aria-label="Rotate page"
-            className="h-9 w-9 inline-flex items-center justify-center rounded-md hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
+            className="hidden md:inline-flex h-9 w-9 items-center justify-center rounded-md hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
           >
             <RotateCw className="h-4 w-4" />
           </motion.button>
@@ -958,8 +1343,8 @@ function PdfCanvasViewer({
             </AnimatePresence>
           </motion.button>
           {downloadUrl && (
-            <Button asChild size="sm" className="ml-1" onClick={onDownload}>
-              <a href={downloadUrl} download={fileName}>
+            <Button asChild size="sm" className="ml-0.5 h-9 px-2.5 sm:px-3" onClick={onDownload}>
+              <a href={downloadUrl} download={fileName} aria-label="Download PDF">
                 <Download className="h-4 w-4" />
                 <span className="hidden sm:inline">Download</span>
               </a>
@@ -968,8 +1353,71 @@ function PdfCanvasViewer({
         </div>
       </motion.div>
 
-      {/* Body: Thumbnails + Viewport + Notes Sidebar */}
-      <div className="flex min-h-[580px] flex-1 overflow-hidden">
+      {/* Collapsible Mobile Annotation & Rotate Tray */}
+      <AnimatePresence initial={false}>
+        {showMobileTools && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="md:hidden overflow-hidden border-b border-[#E4E0D8] bg-[#FAF9F6] dark:border-[#2E2D2A] dark:bg-[#141413] shrink-0"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+              <div className="flex items-center gap-1 rounded-md bg-[#F2F0EB] p-1 dark:bg-[#222220]">
+                {(
+                  [
+                    { id: 'select', label: 'Read', Icon: MousePointer2 },
+                    { id: 'highlight', label: 'Mark', Icon: Highlighter },
+                    { id: 'note', label: 'Note', Icon: StickyNote },
+                  ] as const
+                ).map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setTool(id)}
+                    className={`h-8 px-2.5 inline-flex items-center gap-1 rounded text-xs font-medium transition-colors ${
+                      tool === id
+                        ? 'bg-white text-[#1C1917] shadow-sm dark:bg-[#181817] dark:text-[#F5F5F4]'
+                        : 'text-[#57534E] dark:text-[#A8A29E]'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2">
+                {ANNOTATION_COLORS.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    aria-label={`${c.label} color`}
+                    onClick={() => setActiveColor(c.id)}
+                    className={`h-5 w-5 rounded-full border ${c.swatch} ${
+                      activeColor === c.id
+                        ? 'ring-2 ring-[#1E3A8A] ring-offset-1 border-transparent dark:ring-[#60A5FA]'
+                        : 'border-black/15'
+                    }`}
+                  />
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setRotation((r) => (r + 90) % 360)}
+                  aria-label="Rotate page"
+                  className="ml-1 h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#E4E0D8] bg-white dark:border-[#2E2D2A] dark:bg-[#181817]"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Body: Desktop Inline Sidebars + Touch-Enabled Viewport */}
+      <div className="relative flex flex-1 min-h-0 md:min-h-[580px] overflow-hidden">
+        {/* Desktop Thumbnails Sidebar */}
         <AnimatePresence initial={false}>
           {showThumbs && !loading && !error && (
             <motion.aside
@@ -977,40 +1425,20 @@ function PdfCanvasViewer({
               animate={{ width: 144, opacity: 1 }}
               exit={{ width: 0, opacity: 0 }}
               transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-              className="hidden sm:flex shrink-0 flex-col gap-3 overflow-y-auto overflow-x-hidden border-r border-[#E4E0D8] bg-[#F5F3EE] p-3 dark:border-[#2E2D2A] dark:bg-[#141413]"
+              className="hidden md:flex shrink-0 flex-col gap-3 overflow-y-auto overflow-x-hidden border-r border-[#E4E0D8] bg-[#F5F3EE] p-3 dark:border-[#2E2D2A] dark:bg-[#141413]"
             >
-            {thumbs.length === 0 ? (
-              <p className="text-[11px] text-[#66615B] text-center py-6">Generating…</p>
-            ) : (
-              thumbs.map((t) => (
-                <button
-                  key={t.page}
-                  type="button"
-                  onClick={() => goPage(t.page)}
-                  className={`flex flex-col items-center gap-1 rounded p-1.5 transition-colors ${
-                    pageNum === t.page
-                      ? 'bg-[#1E3A8A]/10 ring-1 ring-[#1E3A8A] dark:bg-[#3B82F6]/20 dark:ring-[#3B82F6]'
-                      : 'hover:bg-black/5 dark:hover:bg-white/5'
-                  }`}
-                >
-                  <img
-                    src={t.dataUrl}
-                    alt={`Thumbnail page ${t.page}`}
-                    className="w-full rounded-sm bg-white shadow-sm"
-                  />
-                  <span className="text-[10px] font-mono tabular-nums text-[#57534E] dark:text-[#A8A29E]">
-                    {t.page}
-                  </span>
-                </button>
-              ))
-            )}
+              {renderThumbsList(false)}
             </motion.aside>
           )}
         </AnimatePresence>
 
+        {/* Scrollable PDF Viewport with Pinch-to-Zoom / Double-Tap / Swipe */}
         <div
           ref={viewportRef}
-          className="relative flex flex-1 flex-col items-center overflow-auto p-4 sm:p-8"
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          className="relative flex flex-1 flex-col items-center overflow-auto [-webkit-overflow-scrolling:touch] p-2 sm:p-8 [touch-action:pan-x_pan-y]"
         >
           {loading && (
             <div className="flex flex-col items-center justify-center gap-3 py-24 text-[#57534E] dark:text-[#A8A29E]">
@@ -1020,7 +1448,7 @@ function PdfCanvasViewer({
           )}
 
           {!loading && error && (
-            <div className="flex max-w-md flex-col items-center justify-center gap-3 rounded-lg border border-[#E4E0D8] bg-white p-8 text-center dark:border-[#2E2D2A] dark:bg-[#181817] my-12">
+            <div className="flex max-w-md flex-col items-center justify-center gap-3 rounded-lg border border-[#E4E0D8] bg-white p-6 sm:p-8 text-center dark:border-[#2E2D2A] dark:bg-[#181817] my-12">
               <AlertCircle className="h-8 w-8 text-[#B91C1C]" />
               <h3 className="font-medium text-[#1C1917] dark:text-[#F5F5F4]">
                 Preview unavailable
@@ -1037,66 +1465,70 @@ function PdfCanvasViewer({
             </div>
           )}
 
-          {!loading && !error && viewMode === 'single' && (
-            <motion.div
-              key={`page-${pageNum}`}
-              layout
-              initial={{ opacity: 0.65, scale: 0.985 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-              className="relative [container-type:inline-size] rounded-sm bg-white shadow-md will-change-transform"
-            >
-              {rendering && (
-                <div className="pointer-events-none absolute right-3 top-3 z-40 rounded bg-black/60 px-2 py-1 text-[11px] text-white">
-                  Rendering…
+          {!loading && !error && (
+            <div ref={contentStageRef} className="flex flex-col items-center will-change-transform">
+              {viewMode === 'single' && (
+                <motion.div
+                  key={`page-${pageNum}`}
+                  layout
+                  initial={{ opacity: 0.65, scale: 0.985 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                  className="relative [container-type:inline-size] rounded-sm bg-white shadow-md will-change-transform"
+                >
+                  {rendering && (
+                    <div className="pointer-events-none absolute right-3 top-3 z-40 rounded bg-black/60 px-2 py-1 text-[11px] text-white">
+                      Rendering…
+                    </div>
+                  )}
+                  <canvas
+                    ref={canvasRef}
+                    aria-label={`Page ${pageNum} of ${title}`}
+                    className="block rounded-sm"
+                  />
+                  <PdfAnnotationLayer
+                    pageNumber={pageNum}
+                    tool={tool}
+                    activeColor={activeColor}
+                    annotations={annotations}
+                    textItems={singleTextItems}
+                    activeAnnotationId={activeAnnotationId}
+                    onSelectAnnotation={setActiveAnnotationId}
+                    onCreate={handleCreateAnnotation}
+                    onUpdate={handleUpdateAnnotation}
+                    onDelete={handleDeleteAnnotation}
+                  />
+                </motion.div>
+              )}
+
+              {viewMode === 'scroll' && pdfDoc && (
+                <div className="flex flex-col items-center gap-4 sm:gap-8 pb-6 sm:pb-8">
+                  {Array.from({ length: numPages }, (_, idx) => idx + 1).map((p) => (
+                    <ContinuousPageCanvas
+                      key={p}
+                      pdfDoc={pdfDoc}
+                      pageNumber={p}
+                      scale={scale}
+                      rotation={rotation}
+                      containerWidth={containerWidth}
+                      tool={tool}
+                      activeColor={activeColor}
+                      annotations={annotations}
+                      activeAnnotationId={activeAnnotationId}
+                      onSelectAnnotation={setActiveAnnotationId}
+                      onCreateAnnotation={handleCreateAnnotation}
+                      onUpdateAnnotation={handleUpdateAnnotation}
+                      onDeleteAnnotation={handleDeleteAnnotation}
+                      onVisible={handleScrollVisible}
+                    />
+                  ))}
                 </div>
               )}
-              <canvas
-                ref={canvasRef}
-                aria-label={`Page ${pageNum} of ${title}`}
-                className="block rounded-sm"
-              />
-              <PdfAnnotationLayer
-                pageNumber={pageNum}
-                tool={tool}
-                activeColor={activeColor}
-                annotations={annotations}
-                textItems={singleTextItems}
-                activeAnnotationId={activeAnnotationId}
-                onSelectAnnotation={setActiveAnnotationId}
-                onCreate={handleCreateAnnotation}
-                onUpdate={handleUpdateAnnotation}
-                onDelete={handleDeleteAnnotation}
-              />
-            </motion.div>
-          )}
-
-          {!loading && !error && viewMode === 'scroll' && pdfDoc && (
-            <div className="flex flex-col items-center gap-8 pb-8">
-              {Array.from({ length: numPages }, (_, idx) => idx + 1).map((p) => (
-                <ContinuousPageCanvas
-                  key={p}
-                  pdfDoc={pdfDoc}
-                  pageNumber={p}
-                  scale={scale}
-                  rotation={rotation}
-                  containerWidth={containerWidth}
-                  tool={tool}
-                  activeColor={activeColor}
-                  annotations={annotations}
-                  activeAnnotationId={activeAnnotationId}
-                  onSelectAnnotation={setActiveAnnotationId}
-                  onCreateAnnotation={handleCreateAnnotation}
-                  onUpdateAnnotation={handleUpdateAnnotation}
-                  onDeleteAnnotation={handleDeleteAnnotation}
-                  onVisible={handleScrollVisible}
-                />
-              ))}
             </div>
           )}
         </div>
 
-        {/* Notes & Highlights Sidebar */}
+        {/* Desktop Inline Notes & Highlights Sidebar */}
         <AnimatePresence initial={false}>
           {showNotesPanel && (
             <motion.aside
@@ -1104,98 +1536,139 @@ function PdfCanvasViewer({
               animate={{ width: 288, opacity: 1 }}
               exit={{ width: 0, opacity: 0 }}
               transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-              className="shrink-0 flex flex-col overflow-hidden border-l border-[#E4E0D8] bg-white dark:border-[#2E2D2A] dark:bg-[#181817]"
+              className="hidden md:flex shrink-0 flex-col overflow-hidden border-l border-[#E4E0D8] bg-white dark:border-[#2E2D2A] dark:bg-[#181817]"
             >
-            <div className="border-b border-[#E4E0D8] p-3.5 space-y-2.5 dark:border-[#2E2D2A]">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold text-[#1C1917] dark:text-[#F5F5F4]">
-                  Notes &amp; Highlights
-                </h3>
-                <span className="text-[11px] text-[#78716C]">
-                  {useCloudAnnotations ? 'Synced' : 'Local'}
-                </span>
-              </div>
-              <div className="grid grid-cols-3 gap-1 rounded-md bg-[#F2F0EB] p-0.5 text-[11px] dark:bg-[#222220]">
-                {(['all', 'highlight', 'note'] as const).map((k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => setNotesFilter(k)}
-                    className={`rounded py-1 font-medium capitalize transition-colors ${
-                      notesFilter === k
-                        ? 'bg-white text-[#1C1917] shadow-sm dark:bg-[#181817] dark:text-[#F5F5F4]'
-                        : 'text-[#57534E] dark:text-[#A8A29E]'
-                    }`}
-                  >
-                    {k === 'all' ? 'All' : k === 'highlight' ? 'Marks' : 'Notes'}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto divide-y divide-[#F2F0EB] dark:divide-[#262522]">
-              {visibleAnnotations.length === 0 ? (
-                <div className="p-6 text-center space-y-1.5 text-xs text-[#66615B] dark:text-[#A8A29E]">
-                  <p>No annotations yet.</p>
-                  <p className="text-[11px] opacity-80">
-                    Select text to highlight or switch to Note mode and click the page.
-                  </p>
-                </div>
-              ) : (
-                visibleAnnotations.map((ann) => {
-                  const meta = getColorMeta(ann.color);
-                  return (
-                    <div
-                      key={ann.id}
-                      onClick={() => {
-                        goPage(ann.pageNumber);
-                        setActiveAnnotationId(ann.id);
-                      }}
-                      className={`group cursor-pointer p-3.5 space-y-1.5 hover:bg-[#FAF9F6] dark:hover:bg-[#222220]/60 transition-colors ${
-                        activeAnnotationId === ann.id ? 'bg-[#FAF9F6] dark:bg-[#222220]/60' : ''
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <span className={`h-2.5 w-2.5 rounded-full ${meta.swatch}`} />
-                          <span className="font-mono text-[11px] tabular-nums text-[#66615B] dark:text-[#A8A29E]">
-                            p.{ann.pageNumber}
-                          </span>
-                          <span className="text-[11px] text-[#78716C] capitalize">
-                            {ann.type}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          aria-label="Delete annotation"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleDeleteAnnotation(ann.id);
-                          }}
-                          className="opacity-0 group-hover:opacity-100 p-1 text-[#78716C] hover:text-[#B91C1C]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                      {ann.selectedText && (
-                        <p className="text-xs leading-snug text-[#44403C] line-clamp-2 dark:text-[#D6D3D1]">
-                          “{ann.selectedText}”
-                        </p>
-                      )}
-                      {ann.noteText && (
-                        <p className="text-xs leading-snug text-[#1C1917] dark:text-[#F5F5F4]">
-                          {ann.noteText}
-                        </p>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
+              {renderNotesContent(false)}
             </motion.aside>
           )}
         </AnimatePresence>
       </div>
+
+      {/* Sticky Thumb-Friendly Mobile Bottom Navigation Bar */}
+      <div className="md:hidden flex items-center justify-between gap-1 border-t border-[#E4E0D8] bg-white px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] dark:border-[#2E2D2A] dark:bg-[#181817] shrink-0">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => goPage(pageNum - 1)}
+            disabled={pageNum <= 1 || loading}
+            aria-label="Previous page"
+            className="h-10 w-10 inline-flex items-center justify-center rounded-md border border-[#E4E0D8] bg-[#FAF9F6] active:bg-[#EAE7E0] disabled:opacity-40 dark:border-[#2E2D2A] dark:bg-[#111110]"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </button>
+          <form onSubmit={handlePageJump} className="flex items-center gap-1 text-xs font-mono tabular-nums">
+            <input
+              type="text"
+              inputMode="numeric"
+              value={pageInput}
+              onChange={(e) => setPageInput(e.target.value)}
+              aria-label="Current page number"
+              className="h-10 w-10 rounded-md border border-[#E4E0D8] bg-[#FAF9F6] text-center text-xs text-[#1C1917] dark:border-[#2E2D2A] dark:bg-[#111110] dark:text-[#F5F5F4]"
+            />
+            <span className="text-[#66615B] dark:text-[#A8A29E] px-0.5">/ {numPages || '—'}</span>
+          </form>
+          <button
+            type="button"
+            onClick={() => goPage(pageNum + 1)}
+            disabled={pageNum >= numPages || loading}
+            aria-label="Next page"
+            className="h-10 w-10 inline-flex items-center justify-center rounded-md border border-[#E4E0D8] bg-[#FAF9F6] active:bg-[#EAE7E0] disabled:opacity-40 dark:border-[#2E2D2A] dark:bg-[#111110]"
+          >
+            <ChevronRight className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
+            aria-label="Zoom out"
+            className="h-10 w-10 inline-flex items-center justify-center rounded-md bg-[#F2F0EB] active:bg-[#E4E0D8] dark:bg-[#222220]"
+          >
+            <ZoomOut className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setScale(1.0)}
+            title="Reset zoom to fit width"
+            className="h-10 min-w-[46px] px-1.5 inline-flex items-center justify-center rounded-md text-xs font-mono tabular-nums text-[#44403C] active:bg-[#F2F0EB] dark:text-[#D6D3D1] dark:active:bg-[#222220]"
+          >
+            {Math.round(scale * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setScale((s) => Math.min(2.6, Number((s + 0.15).toFixed(2))))}
+            aria-label="Zoom in"
+            className="h-10 w-10 inline-flex items-center justify-center rounded-md bg-[#F2F0EB] active:bg-[#E4E0D8] dark:bg-[#222220]"
+          >
+            <ZoomIn className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Mobile Slide-Over Thumbnails Drawer */}
+      <AnimatePresence>
+        {showThumbs && !loading && !error && (
+          <div className="md:hidden fixed inset-0 z-[110] flex">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              onClick={() => setShowThumbs(false)}
+              className="fixed inset-0 bg-black/45"
+            />
+            <motion.aside
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ type: 'spring', stiffness: 420, damping: 38 }}
+              className="relative z-10 flex w-60 max-w-[78vw] flex-col gap-3 overflow-y-auto border-r border-[#E4E0D8] bg-[#F5F3EE] p-3 pb-[max(1rem,env(safe-area-inset-bottom))] dark:border-[#2E2D2A] dark:bg-[#141413]"
+            >
+              {renderThumbsList(true)}
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Mobile Slide-Up Notes & Highlights Bottom Sheet */}
+      <AnimatePresence>
+        {showNotesPanel && (
+          <div className="md:hidden fixed inset-0 z-[110] flex items-end">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              onClick={() => setShowNotesPanel(false)}
+              className="fixed inset-0 bg-black/45"
+            />
+            <motion.aside
+              initial={{ y: '100%' }}
+              animate={{ y: 0 }}
+              exit={{ y: '100%' }}
+              transition={{ type: 'spring', stiffness: 400, damping: 36 }}
+              className="relative z-10 flex w-full max-h-[72dvh] flex-col overflow-hidden rounded-t-2xl border-t border-[#E4E0D8] bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl dark:border-[#2E2D2A] dark:bg-[#181817]"
+            >
+              <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-[#D6D1C7] dark:bg-[#3A3834]" />
+              {renderNotesContent(true)}
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
+      {/* AI Study Summary Drawer (Mobile Bottom Sheet / Desktop Right Drawer) */}
+      {documentId && (
+        <ViewerAiDrawer
+          open={showAiDrawer}
+          onClose={() => setShowAiDrawer(false)}
+          documentId={documentId}
+          documentTitle={title}
+          shareToken={shareToken}
+          isAuthenticated={isAuthenticated}
+          isHtml={false}
+          onHasSavedChange={setHasSavedAiSummary}
+        />
+      )}
     </motion.div>
   );
 }

@@ -24,6 +24,7 @@ import { SiteFooter } from '../../../components/layout/site-footer';
 import { Button } from '../../../components/ui/button';
 import { Input } from '../../../components/ui/input';
 import { useAuth } from '../../../components/providers/auth-provider';
+import { AiSummaryPanel } from '../../../components/documents/ai-summary-panel';
 import { authFetch } from '../../../src/lib/firebase';
 import { formatBytes, formatDate, getSubjectThumbnail } from '../../../src/lib/format';
 import { isHtmlDocument } from '../../../src/lib/html-utils';
@@ -471,6 +472,14 @@ export default function DocumentDetailPage() {
                   </div>
                 </form>
               )}
+
+              <AiSummaryPanel
+                documentId={doc.id}
+                documentTitle={doc.title}
+                shareToken={shareToken || undefined}
+                isAuthenticated={Boolean(appUser)}
+                isHtml={isHtmlDocument(doc)}
+              />
 
               {/* Metadata Specification Table */}
               <div className="border-t border-[#E4E0D8] pt-6 dark:border-[#2E2D2A]">

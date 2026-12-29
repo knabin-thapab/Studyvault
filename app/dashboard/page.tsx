@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Upload } from 'lucide-react';
+import { FileText, Link2, Upload } from 'lucide-react';
 import { AppShell } from '../../components/layout/app-shell';
 import { DocumentCard, type DocumentSummary } from '../../components/documents/document-card';
+import { HeroSearch } from '../../components/home/hero-search';
 import { Button } from '../../components/ui/button';
 import { useAuth } from '../../components/providers/auth-provider';
 import { authFetch } from '../../src/lib/firebase';
@@ -100,31 +101,61 @@ export default function DashboardPage() {
       title={`Welcome, ${profile?.displayName || 'Student'}`}
       breadcrumb="Workspace / Dashboard"
       actions={
-        <Button asChild size="sm">
-          <Link href="/upload">
-            <Upload className="h-4 w-4" />
-            Upload PDF
-          </Link>
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button asChild variant="outline" size="sm">
+            <Link href="/open">
+              <FileText className="h-4 w-4" />
+              <span className="hidden sm:inline">Quick Open</span>
+              <span className="sm:hidden">Open</span>
+            </Link>
+          </Button>
+          <Button asChild variant="outline" size="sm" className="hidden sm:inline-flex">
+            <Link href="/download">
+              <Link2 className="h-4 w-4" />
+              Paste Link
+            </Link>
+          </Button>
+          <Button asChild size="sm">
+            <Link href="/upload">
+              <Upload className="h-4 w-4" />
+              <span className="hidden sm:inline">Upload PDF</span>
+              <span className="sm:hidden">Upload</span>
+            </Link>
+          </Button>
+        </div>
       }
     >
-      {loading ? (
-        <div className="space-y-6">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            {[1, 2, 3, 4].map((i) => (
-              <div
-                key={i}
-                className="h-24 rounded-lg border border-[#E4E0D8] bg-white dark:border-[#2E2D2A] dark:bg-[#181817] animate-pulse"
-              />
-            ))}
+      <div className="space-y-8 sm:space-y-10">
+        {/* Unified Search Library & External Link Bar */}
+        <section className="rounded-xl border border-[#E4E0D8] bg-white p-4 sm:p-6 space-y-3 dark:border-[#2E2D2A] dark:bg-[#181817]">
+          <div className="space-y-1">
+            <h2 className="font-serif text-lg sm:text-xl font-medium text-[#1C1917] dark:text-[#F5F5F4]">
+              Search PDFs or paste a link
+            </h2>
+            <p className="text-xs text-[#66615B] dark:text-[#A8A29E]">
+              Search your private vault and public library, or paste any Drive, Dropbox, GitHub, arXiv, or Chrome PDF link.
+            </p>
           </div>
-        </div>
-      ) : error || !data ? (
-        <p className="text-sm text-[#B91C1C]">{error || 'Dashboard unavailable.'}</p>
-      ) : (
-        <div className="space-y-10">
-          {/* Real Storage & Activity Summary Strip */}
-          <div className="grid grid-cols-2 divide-x divide-[#E4E0D8] rounded-lg border border-[#E4E0D8] bg-white sm:grid-cols-4 dark:divide-[#2E2D2A] dark:border-[#2E2D2A] dark:bg-[#181817]">
+          <HeroSearch defaultMode="search" fullWidth />
+        </section>
+
+        {loading ? (
+          <div className="space-y-6">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              {[1, 2, 3, 4].map((i) => (
+                <div
+                  key={i}
+                  className="h-24 rounded-lg border border-[#E4E0D8] bg-white dark:border-[#2E2D2A] dark:bg-[#181817] animate-pulse"
+                />
+              ))}
+            </div>
+          </div>
+        ) : error || !data ? (
+          <p className="text-sm text-[#B91C1C]">{error || 'Dashboard unavailable.'}</p>
+        ) : (
+          <div className="space-y-10">
+            {/* Real Storage & Activity Summary Strip */}
+            <div className="grid grid-cols-2 divide-x divide-[#E4E0D8] rounded-lg border border-[#E4E0D8] bg-white sm:grid-cols-4 dark:divide-[#2E2D2A] dark:border-[#2E2D2A] dark:bg-[#181817]">
             <div className="p-5">
               <p className="text-xs text-[#66615B] dark:text-[#A8A29E]">My uploads</p>
               <p className="mt-1 font-mono text-2xl font-medium tabular-nums">
@@ -202,6 +233,7 @@ export default function DashboardPage() {
           />
         </div>
       )}
+      </div>
     </AppShell>
   );
 }

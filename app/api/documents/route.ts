@@ -51,8 +51,8 @@ import { getSubjectThumbnail } from '../../../src/lib/format.ts';
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
-    const scope = searchParams.get('scope') ?? 'public'; // 'public' | 'mine' | 'vault' | 'shared' | 'favorites'
-    if (scope === 'public') {
+    const scope = searchParams.get('scope') ?? 'public'; // 'public' | 'all' | 'mine' | 'vault' | 'shared' | 'favorites'
+    if (scope === 'public' || scope === 'all') {
       await ensureSeeded();
     }
     const q = (searchParams.get('q') ?? '').trim();
@@ -132,6 +132,19 @@ export async function GET(req: Request) {
           )!
         );
       }
+    } else if (scope === 'all' && authCtx) {
+      const userId = authCtx.user.id;
+      const email = authCtx.user.email.toLowerCase();
+      conditions.push(
+        or(
+          and(eq(documents.visibility, 'public'), eq(documents.moderationStatus, 'approved'))!,
+          eq(documents.ownerId, userId),
+          and(
+            sql`${documents.moderationStatus} != 'removed'`,
+            sql`EXISTS (SELECT 1 FROM document_permissions dp WHERE dp.document_id = ${documents.id} AND (dp.grantee_user_id = ${userId} OR dp.grantee_email = ${email}))`
+          )!
+        )!
+      );
     } else {
       // Public discovery strictly filters to public + approved documents
       conditions.push(eq(documents.visibility, 'public'));

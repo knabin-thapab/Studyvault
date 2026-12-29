@@ -85,8 +85,8 @@ export default function ViewerPage() {
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF9F6] dark:bg-[#111110]">
       <SiteHeader />
-      <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <main className="flex-1 mx-auto w-full max-w-6xl px-2 py-2.5 sm:px-6 sm:py-6 space-y-2.5 sm:space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-3 px-1 sm:px-0">
           <div className="min-w-0">
             <Link
               href={`/documents/${params.id}${token ? `?token=${encodeURIComponent(token)}` : ''}`}
@@ -96,13 +96,13 @@ export default function ViewerPage() {
               Back to details
             </Link>
             {meta && (
-              <h1 className="font-serif text-xl sm:text-2xl font-semibold text-[#1C1917] dark:text-[#F5F5F4] truncate mt-1">
+              <h1 className="font-serif text-base sm:text-2xl font-semibold text-[#1C1917] dark:text-[#F5F5F4] truncate mt-0.5 sm:mt-1">
                 {meta.title}
               </h1>
             )}
           </div>
           {meta && (
-            <p className="text-xs font-mono tabular-nums text-[#66615B] dark:text-[#A8A29E]">
+            <p className="text-[11px] sm:text-xs font-mono tabular-nums text-[#66615B] dark:text-[#A8A29E]">
               {meta.courseCode ? `${meta.courseCode} · ` : ''}
               {formatBytes(meta.fileSizeBytes)}
               {meta.lastPage && meta.lastPage > 1 ? ` · Resumed p.${meta.lastPage}` : ''}

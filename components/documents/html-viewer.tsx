@@ -22,6 +22,7 @@ import {
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { authFetch } from '../../src/lib/firebase';
+import { ViewerAiButton, ViewerAiDrawer } from './viewer-ai-drawer';
 import {
   extractHtmlMetadataFromText,
   isBrowserWrapperHtml,
@@ -58,6 +59,7 @@ function setMemoryCache(key: string, html: string) {
 }
 
 interface HtmlViewerProps {
+  documentId?: number;
   previewUrl: string;
   downloadUrl?: string | null;
   title: string;
@@ -68,6 +70,7 @@ interface HtmlViewerProps {
 }
 
 export function HtmlViewer({
+  documentId,
   previewUrl,
   downloadUrl,
   title,
@@ -93,14 +96,61 @@ export function HtmlViewer({
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [showToc, setShowToc] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showAiDrawer, setShowAiDrawer] = useState(false);
+  const [hasSavedAiSummary, setHasSavedAiSummary] = useState(false);
+  const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const [cssFullscreen, setCssFullscreen] = useState(false);
   const [activeAnchor, setActiveAnchor] = useState<string>('');
   const [dismissWrapperNotice, setDismissWrapperNotice] = useState(false);
+  const isFullscreen = nativeFullscreen || cssFullscreen;
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(searchQuery.trim()), 180);
     return () => clearTimeout(timer);
   }, [searchQuery]);
+
+  // Check if a saved AI summary exists in PostgreSQL for this document
+  useEffect(() => {
+    if (!documentId) return;
+    let active = true;
+    async function checkSavedSummary() {
+      try {
+        const qs = shareToken ? `?token=${encodeURIComponent(shareToken)}` : '';
+        const url = `/api/documents/${documentId}/summary${qs}`;
+        const res = isAuthenticated
+          ? await authFetch(url, { cache: 'no-store' })
+          : await fetch(url, { cache: 'no-store' });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          summaries?: { en?: unknown; ne?: unknown };
+        };
+        if (active) {
+          setHasSavedAiSummary(Boolean(data.summaries?.en || data.summaries?.ne));
+        }
+      } catch {
+        // Non-fatal: AI drawer will retry when opened
+      }
+    }
+    void checkSavedSummary();
+    return () => {
+      active = false;
+    };
+  }, [documentId, isAuthenticated, shareToken]);
+
+  useEffect(() => {
+    if (!cssFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onEsc = (e: KeyboardEvent) => {
+      if (showAiDrawer) return;
+      if (e.key === 'Escape') setCssFullscreen(false);
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [cssFullscreen, showAiDrawer]);
 
   useEffect(() => {
     let active = true;
@@ -181,7 +231,7 @@ export function HtmlViewer({
   }, [isAuthenticated, key, previewUrl, retryCount, shareToken]);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => setNativeFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
@@ -215,36 +265,52 @@ export function HtmlViewer({
   };
 
   const toggleFullscreen = async () => {
-    if (!containerRef.current) return;
-    try {
-      if (!document.fullscreenElement) {
-        await containerRef.current.requestFullscreen();
-      } else {
-        await document.exitFullscreen();
-      }
-    } catch {
-      // Ignore if fullscreen restricted
+    if (cssFullscreen) {
+      setCssFullscreen(false);
+      return;
     }
+    if (document.fullscreenElement) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+    const el = containerRef.current;
+    if (el && typeof el.requestFullscreen === 'function') {
+      try {
+        await el.requestFullscreen();
+        return;
+      } catch {
+        // Fallback to CSS 100dvh fullscreen (common on Android Chrome & iframes)
+      }
+    }
+    setCssFullscreen(true);
   };
 
   return (
     <motion.div
       ref={containerRef}
       layout
-      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
       className={`flex flex-col overflow-hidden border border-[#E4E0D8] bg-[#EAE7E0] dark:border-[#2E2D2A] dark:bg-[#0D0D0C] ${
-        isFullscreen ? 'rounded-none border-0' : 'rounded-lg'
+        cssFullscreen
+          ? 'fixed inset-0 z-[100] h-[100dvh] w-screen rounded-none border-0'
+          : nativeFullscreen
+          ? 'h-screen w-screen rounded-none border-0'
+          : 'rounded-lg'
       }`}
     >
       {/* Toolbar */}
       <motion.div
         layout
         transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E0D8] bg-white px-3 py-2 dark:border-[#2E2D2A] dark:bg-[#181817]"
+        className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 border-b border-[#E4E0D8] bg-white px-2.5 sm:px-3 py-1.5 sm:py-2 dark:border-[#2E2D2A] dark:bg-[#181817]"
       >
-        <div className="flex items-center gap-2 min-w-0 text-xs text-[#57534E] dark:text-[#A8A29E]">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 text-xs text-[#57534E] dark:text-[#A8A29E]">
           <FileCode className="h-4 w-4 text-[#1E3A8A] dark:text-[#60A5FA] shrink-0" />
-          <span className="font-mono font-medium text-[#1C1917] dark:text-[#F5F5F4] truncate max-w-[140px] sm:max-w-[220px]">
+          <span className="font-mono font-medium text-[#1C1917] dark:text-[#F5F5F4] truncate max-w-[120px] sm:max-w-[220px]">
             {fileName}
           </span>
           {meta && meta.wordCount > 0 && (
@@ -259,6 +325,15 @@ export function HtmlViewer({
         </div>
 
         <div className="flex items-center gap-0.5 sm:gap-1 flex-wrap">
+          {documentId && (
+            <ViewerAiButton
+              hasSaved={hasSavedAiSummary}
+              active={showAiDrawer}
+              compact
+              onClick={() => setShowAiDrawer(true)}
+            />
+          )}
+
           {!showSource && (
             <motion.button
               type="button"
@@ -557,7 +632,13 @@ export function HtmlViewer({
       </AnimatePresence>
 
       {/* Viewport */}
-      <div className="flex flex-1 flex-col items-center overflow-auto p-2 sm:p-5 min-h-[620px]">
+      <div
+        className={`flex flex-1 flex-col items-center overflow-auto [-webkit-overflow-scrolling:touch] ${
+          isFullscreen
+            ? 'p-1.5 sm:p-4 min-h-0'
+            : 'p-1.5 sm:p-5 min-h-[65dvh] sm:min-h-[620px]'
+        }`}
+      >
         <AnimatePresence mode="wait">
           {loading ? (
             <motion.div
@@ -627,7 +708,9 @@ export function HtmlViewer({
               transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
               className={`w-full rounded-md border border-[#D6D1C7] shadow-sm overflow-hidden dark:border-[#2E2D2A] ${
                 wideMode || isFullscreen ? 'max-w-full' : 'max-w-4xl'
-              } ${lightPaper ? 'bg-white' : 'bg-[#181817]'}`}
+              } ${isFullscreen ? 'flex-1 flex flex-col' : ''} ${
+                lightPaper ? 'bg-white' : 'bg-[#181817]'
+              }`}
             >
               <iframe
                 title={`Preview of ${title}`}
@@ -635,13 +718,28 @@ export function HtmlViewer({
                 referrerPolicy="no-referrer"
                 srcDoc={sandboxedSrcDoc}
                 className={`w-full border-0 block transition-all duration-200 ${
-                  isFullscreen ? 'min-h-[88vh] h-[calc(100vh-64px)]' : 'min-h-[75vh] h-[760px]'
+                  isFullscreen
+                    ? 'flex-1 min-h-[75dvh] h-full'
+                    : 'min-h-[72dvh] h-[72dvh] sm:h-[760px]'
                 }`}
               />
             </motion.div>
           )}
         </AnimatePresence>
       </div>
+      {/* AI Study Summary Drawer (Mobile Bottom Sheet / Desktop Right Drawer) */}
+      {documentId && (
+        <ViewerAiDrawer
+          open={showAiDrawer}
+          onClose={() => setShowAiDrawer(false)}
+          documentId={documentId}
+          documentTitle={title}
+          shareToken={shareToken}
+          isAuthenticated={isAuthenticated}
+          isHtml={true}
+          onHasSavedChange={setHasSavedAiSummary}
+        />
+      )}
     </motion.div>
   );
 }

@@ -36,6 +36,12 @@ export interface AppUserStats {
   favoritesCount: number;
 }
 
+export interface SyncResult {
+  ok: boolean;
+  status?: number;
+  error?: string;
+}
+
 interface AuthContextValue {
   firebaseUser: FirebaseUser | null;
   appUser: AppUserSummary | null;
@@ -43,8 +49,8 @@ interface AuthContextValue {
   stats: AppUserStats | null;
   loading: boolean;
   authError: string | null;
-  refreshProfile: () => Promise<boolean>;
-  retryAuth: () => Promise<boolean>;
+  refreshProfile: (forceRefresh?: boolean) => Promise<SyncResult>;
+  retryAuth: () => Promise<SyncResult>;
   signOutUser: () => Promise<void>;
 }
 
@@ -55,8 +61,8 @@ const AuthContext = createContext<AuthContextValue>({
   stats: null,
   loading: true,
   authError: null,
-  refreshProfile: async () => false,
-  retryAuth: async () => false,
+  refreshProfile: async () => ({ ok: false }),
+  retryAuth: async () => ({ ok: false }),
   signOutUser: async () => {},
 });
 
@@ -72,86 +78,111 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const inFlightRef = useRef<{ uid: string; promise: Promise<boolean> } | null>(null);
+  const inFlightRef = useRef<{
+    id: number;
+    uid: string;
+    forced: boolean;
+    promise: Promise<SyncResult>;
+  } | null>(null);
+  const reqSeqRef = useRef(0);
   const lastUidRef = useRef<string | null>(null);
 
-  const fetchMe = useCallback(async (fbUser: FirebaseUser | null): Promise<boolean> => {
-    if (!fbUser) {
-      inFlightRef.current = null;
-      lastUidRef.current = null;
-      setAppUser(null);
-      setProfile(null);
-      setStats(null);
-      setAuthError(null);
-      return false;
-    }
-
-    if (inFlightRef.current && inFlightRef.current.uid === fbUser.uid) {
-      return inFlightRef.current.promise;
-    }
-
-    const request = (async (): Promise<boolean> => {
-      setAuthError(null);
-      const attempt = async (): Promise<{ ok: boolean; status: number; message?: string }> => {
-        const res = await authFetch('/api/me');
-        if (res.ok) {
-          const data = await res.json();
-          if (auth.currentUser?.uid === fbUser.uid) {
-            setAppUser(data.user);
-            setProfile(data.profile);
-            setStats(data.stats);
-            setAuthError(null);
-            lastUidRef.current = fbUser.uid;
-          }
-          return { ok: true, status: res.status };
-        }
-        let message = 'Unable to load your account right now.';
-        try {
-          const errData = await res.json();
-          if (errData?.error) message = String(errData.error);
-        } catch {
-          // ignore non-JSON body
-        }
-        return { ok: false, status: res.status, message };
-      };
-
-      try {
-        let result = await attempt();
-        // Auto-retry once on transient server/token timing hiccups
-        if (!result.ok && (result.status >= 500 || result.status === 401)) {
-          await sleep(350);
-          if (auth.currentUser?.uid === fbUser.uid) {
-            result = await attempt();
-          }
-        }
-        if (result.ok) {
-          return true;
-        }
-        if (auth.currentUser?.uid === fbUser.uid) {
-          if (result.status === 401 || result.status === 403) {
-            setAppUser(null);
-            setProfile(null);
-            setStats(null);
-          }
-          setAuthError(result.message ?? 'Unable to verify your session. Please try again.');
-        }
-        return false;
-      } catch (error) {
-        console.error('Failed to sync user profile:', error);
-        if (auth.currentUser?.uid === fbUser.uid) {
-          setAuthError('Network error while loading your account. Please retry.');
-        }
-        return false;
-      } finally {
-        if (inFlightRef.current?.uid === fbUser.uid) {
-          inFlightRef.current = null;
-        }
+  const fetchMe = useCallback(
+    async (fbUser: FirebaseUser | null, forceTokenRefresh = false): Promise<SyncResult> => {
+      if (!fbUser) {
+        inFlightRef.current = null;
+        lastUidRef.current = null;
+        setAppUser(null);
+        setProfile(null);
+        setStats(null);
+        setAuthError(null);
+        return { ok: false, error: 'Not signed in.' };
       }
-    })();
 
-    inFlightRef.current = { uid: fbUser.uid, promise: request };
-    return request;
-  }, []);
+      if (
+        inFlightRef.current &&
+        inFlightRef.current.uid === fbUser.uid &&
+        (!forceTokenRefresh || inFlightRef.current.forced)
+      ) {
+        return inFlightRef.current.promise;
+      }
+
+      const reqId = ++reqSeqRef.current;
+      const request = (async (): Promise<SyncResult> => {
+        setAuthError(null);
+        const attempt = async (
+          forceRefresh: boolean
+        ): Promise<{ ok: boolean; status: number; message?: string }> => {
+          const res = await authFetch('/api/me', { cache: 'no-store' }, true, forceRefresh);
+          if (res.ok) {
+            const data = await res.json();
+            if (auth.currentUser?.uid === fbUser.uid) {
+              setAppUser(data.user);
+              setProfile(data.profile);
+              setStats(data.stats);
+              setAuthError(null);
+              lastUidRef.current = fbUser.uid;
+            }
+            return { ok: true, status: res.status };
+          }
+          let message = 'Unable to load your account right now.';
+          try {
+            const errData = await res.json();
+            if (errData?.error) message = String(errData.error);
+          } catch {
+            // ignore non-JSON body
+          }
+          return { ok: false, status: res.status, message };
+        };
+
+        try {
+          let result = await attempt(forceTokenRefresh);
+          // Auto-retry once with a force-refreshed ID token on 401 or transient 5xx errors
+          if (!result.ok && (result.status >= 500 || result.status === 401)) {
+            await sleep(300);
+            if (auth.currentUser?.uid === fbUser.uid) {
+              result = await attempt(true);
+            }
+          }
+          if (result.ok) {
+            return { ok: true, status: result.status };
+          }
+          const finalError =
+            result.message ?? 'Unable to verify your session. Please try again.';
+          if (auth.currentUser?.uid === fbUser.uid) {
+            if (result.status === 401 || result.status === 403) {
+              setAppUser(null);
+              setProfile(null);
+              setStats(null);
+            }
+            setAuthError(finalError);
+          }
+          return { ok: false, status: result.status, error: finalError };
+        } catch (error) {
+          console.error('Failed to sync user profile:', error);
+          const networkError =
+            'Network error while syncing your account. Check your connection and retry.';
+          if (auth.currentUser?.uid === fbUser.uid) {
+            setAuthError(networkError);
+          }
+          return { ok: false, error: networkError };
+        } finally {
+          if (inFlightRef.current?.id === reqId) {
+            inFlightRef.current = null;
+          }
+        }
+      })();
+
+      inFlightRef.current = {
+        id: reqId,
+        uid: fbUser.uid,
+        forced: forceTokenRefresh,
+        promise: request,
+      };
+      return request;
+    },
+    []
+  );
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
@@ -161,7 +192,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (lastUidRef.current !== user.uid) {
           setLoading(true);
         }
-        await fetchMe(user);
+        await fetchMe(user, false);
       } else {
         await fetchMe(null);
       }
@@ -170,27 +201,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => unsubscribe();
   }, [fetchMe]);
 
-  const refreshProfile = useCallback(async () => {
-    const current = auth.currentUser;
-    if (!current) {
-      await fetchMe(null);
-      return false;
-    }
-    if (lastUidRef.current !== current.uid) {
-      setLoading(true);
-    }
-    const ok = await fetchMe(current);
-    setLoading(false);
-    return ok;
-  }, [fetchMe]);
+  const refreshProfile = useCallback(
+    async (forceRefresh = false): Promise<SyncResult> => {
+      const current = auth.currentUser;
+      if (!current) {
+        return fetchMe(null);
+      }
+      if (lastUidRef.current !== current.uid) {
+        setLoading(true);
+      }
+      const result = await fetchMe(current, forceRefresh);
+      setLoading(false);
+      return result;
+    },
+    [fetchMe]
+  );
 
-  const retryAuth = useCallback(async () => {
+  const retryAuth = useCallback(async (): Promise<SyncResult> => {
     const current = auth.currentUser;
-    if (!current) return false;
+    if (!current) return { ok: false, error: 'Please sign in again.' };
     setLoading(true);
-    const ok = await fetchMe(current);
+    const result = await fetchMe(current, true);
     setLoading(false);
-    return ok;
+    return result;
   }, [fetchMe]);
 
   const signOutUser = useCallback(async () => {

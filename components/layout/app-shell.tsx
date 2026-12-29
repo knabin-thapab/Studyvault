@@ -2,19 +2,22 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Bookmark,
   Compass,
+  FileText,
   FolderLock,
   Globe,
   LayoutDashboard,
+  Link2,
   Loader2,
   LogOut,
   Menu,
   Moon,
   RefreshCw,
+  Search,
   Settings,
   Sun,
   Upload,
@@ -32,6 +35,9 @@ import { cn } from '@/lib/utils';
 
 const WORKSPACE_LINKS = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { href: '/open', label: 'Quick Open', icon: FileText },
+  { href: '/search', label: 'Search PDFs', icon: Search },
+  { href: '/download', label: 'Link Download', icon: Link2 },
   { href: '/vault', label: 'My Library', icon: FolderLock },
   { href: '/uploads', label: 'My Uploads', icon: FileUp },
   { href: '/favorites', label: 'Favorites', icon: Bookmark },
@@ -74,7 +80,48 @@ export function AppShell({
   const [inlineSigningIn, setInlineSigningIn] = useState(false);
   const [retrying, setRetrying] = useState(false);
 
+  // Lock background scroll completely when the mobile navigation drawer is open
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const scrollY = window.scrollY;
+    const prevBodyStyle = {
+      overflow: document.body.style.overflow,
+      position: document.body.style.position,
+      top: document.body.style.top,
+      left: document.body.style.left,
+      right: document.body.style.right,
+      width: document.body.style.width,
+    };
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    document.body.style.position = 'fixed';
+    document.body.style.top = `-${scrollY}px`;
+    document.body.style.left = '0';
+    document.body.style.right = '0';
+    document.body.style.width = '100%';
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyStyle.overflow;
+      document.body.style.position = prevBodyStyle.position;
+      document.body.style.top = prevBodyStyle.top;
+      document.body.style.left = prevBodyStyle.left;
+      document.body.style.right = prevBodyStyle.right;
+      document.body.style.width = prevBodyStyle.width;
+      window.scrollTo(0, scrollY);
+    };
+  }, [sidebarOpen]);
+
   const handleSignOut = async () => {
+    setSidebarOpen(false);
     await signOutUser();
     router.push('/');
   };
@@ -84,11 +131,14 @@ export function AppShell({
     try {
       await setAuthPersistence(true);
       await signInWithGoogle();
-      const ok = await refreshProfile();
-      if (ok) {
+      const syncResult = await refreshProfile(true);
+      if (syncResult.ok) {
         toast.success('Signed in.');
       } else {
-        toast.error('Signed in, but could not sync your account yet. Please retry.');
+        toast.error(
+          syncResult.error ||
+            'Signed in, but could not sync your account yet. Please retry.'
+        );
       }
     } catch (err) {
       const code = (err as { code?: string })?.code ?? '';
@@ -107,7 +157,12 @@ export function AppShell({
   const handleRetrySync = async () => {
     setRetrying(true);
     try {
-      await retryAuth();
+      const res = await retryAuth();
+      if (res.ok) {
+        toast.success('Account synced.');
+      } else if (res.error) {
+        toast.error(res.error);
+      }
     } finally {
       setRetrying(false);
     }
@@ -225,7 +280,7 @@ export function AppShell({
       <aside className="hidden lg:flex w-64 shrink-0 flex-col border-r border-[#E4E0D8] bg-white dark:border-[#2E2D2A] dark:bg-[#181817]">
         <div className="h-16 flex items-center px-6 border-b border-[#E4E0D8] dark:border-[#2E2D2A]">
           <Link
-            href="/"
+            href={appUser ? '/dashboard' : '/'}
             prefetch
             className="font-serif text-xl font-semibold tracking-tight text-[#1C1917] dark:text-[#F5F5F4]"
           >
@@ -335,13 +390,13 @@ export function AppShell({
       {/* Mobile Drawer */}
       <AnimatePresence>
         {sidebarOpen && (
-          <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="fixed inset-0 z-50 lg:hidden flex overflow-hidden">
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.16 }}
-              className="fixed inset-0 bg-black/40"
+              className="fixed inset-0 bg-black/40 touch-none"
               onClick={() => setSidebarOpen(false)}
             />
             <motion.aside
@@ -349,11 +404,11 @@ export function AppShell({
               animate={{ x: 0 }}
               exit={{ x: '-100%' }}
               transition={{ type: 'spring', stiffness: 420, damping: 38 }}
-              className="relative w-72 max-w-[85vw] flex flex-col bg-white dark:bg-[#181817] border-r border-[#E4E0D8] dark:border-[#2E2D2A]"
+              className="relative z-10 h-[100dvh] w-72 max-w-[85vw] flex flex-col bg-white dark:bg-[#181817] border-r border-[#E4E0D8] dark:border-[#2E2D2A]"
             >
-              <div className="h-16 flex items-center justify-between px-5 border-b border-[#E4E0D8] dark:border-[#2E2D2A]">
+              <div className="h-16 shrink-0 flex items-center justify-between px-5 border-b border-[#E4E0D8] dark:border-[#2E2D2A]">
                 <Link
-                  href="/"
+                  href={appUser ? '/dashboard' : '/'}
                   onClick={() => setSidebarOpen(false)}
                   className="font-serif text-xl font-semibold text-[#1C1917] dark:text-[#F5F5F4]"
                 >
@@ -363,12 +418,12 @@ export function AppShell({
                   type="button"
                   onClick={() => setSidebarOpen(false)}
                   aria-label="Close sidebar"
-                  className="h-9 w-9 inline-flex items-center justify-center rounded-md"
+                  className="h-9 w-9 inline-flex items-center justify-center rounded-md hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
                 >
                   <X className="h-5 w-5" />
                 </button>
               </div>
-              <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+              <nav className="flex-1 overflow-y-auto overscroll-contain px-3 py-4 space-y-1">
                 {[...WORKSPACE_LINKS, ...ACCOUNT_LINKS].map((item) => {
                   const Icon = item.icon;
                   const active = pathname === item.href;
@@ -390,14 +445,28 @@ export function AppShell({
                     </Link>
                   );
                 })}
-                <button
-                  type="button"
-                  onClick={handleSignOut}
-                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium text-[#B91C1C]"
-                >
-                  <LogOut className="h-4 w-4 shrink-0" />
-                  <span>Sign Out</span>
-                </button>
+                <div className="pt-3 mt-3 border-t border-[#E4E0D8] dark:border-[#2E2D2A] space-y-1">
+                  <button
+                    type="button"
+                    onClick={toggleTheme}
+                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium text-[#57534E] dark:text-[#A8A29E]"
+                  >
+                    {theme === 'dark' ? (
+                      <Sun className="h-4 w-4 shrink-0" />
+                    ) : (
+                      <Moon className="h-4 w-4 shrink-0" />
+                    )}
+                    <span>{theme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium text-[#B91C1C]"
+                  >
+                    <LogOut className="h-4 w-4 shrink-0" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
               </nav>
             </motion.aside>
           </div>

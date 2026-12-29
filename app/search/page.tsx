@@ -16,8 +16,8 @@ export default function SearchPage() {
           }
         >
           <ExploreBrowser
-            heading="Search Results"
-            subheading="Filter across titles, subjects, universities, semesters, and course codes in the public archive."
+            heading="Search PDFs & Notes"
+            subheading="Search your vault, shared notes, and the public archive — or paste an external PDF link."
             basePath="/search"
           />
         </Suspense>

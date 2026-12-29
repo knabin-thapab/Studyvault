@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { adminAuth, type DecodedFirebaseIdToken as DecodedIdToken } from './firebase-admin.ts';
-import { db } from '../db/index.ts';
+import { db, hasDatabaseConfig } from '../db/index.ts';
 import { profiles, users } from '../db/schema.ts';
 import { isAdminBearerToken, verifyAdminSessionToken } from './admin-auth.ts';
 
@@ -55,6 +55,46 @@ function getErrorMeta(error: unknown): { code?: string; message: string } {
       ? err.cause.message
       : 'Unknown error';
   return { code, message };
+}
+
+function getFriendlyDbSyncError(error: unknown): string {
+  if (!hasDatabaseConfig()) {
+    return 'DATABASE_URL is not configured on this server. Add it in Vercel Environment Variables and redeploy.';
+  }
+  const { code, message } = getErrorMeta(error);
+  const lower = message.toLowerCase();
+
+  if (code === '42P01' || lower.includes('relation') && lower.includes('does not exist')) {
+    return 'Database tables are missing. Push the schema to your Vercel PostgreSQL database and retry.';
+  }
+  if (code === '42703' || lower.includes('column') && lower.includes('does not exist')) {
+    return 'Database schema is out of date. Run schema push against your PostgreSQL database and retry.';
+  }
+  if (code === '28P01' || lower.includes('password authentication failed')) {
+    return 'Database password authentication failed. Verify DATABASE_URL in Vercel Environment Variables.';
+  }
+  if (
+    code === 'ECONNREFUSED' ||
+    code === 'ENOTFOUND' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNRESET' ||
+    lower.includes('timeout') ||
+    lower.includes('connection terminated')
+  ) {
+    return 'Could not connect to PostgreSQL. Verify DATABASE_URL and that your database allows external connections.';
+  }
+  if (
+    code === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
+    code === 'SELF_SIGNED_CERT_IN_CHAIN' ||
+    code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+    lower.includes('ssl')
+  ) {
+    return 'Database SSL handshake failed. Check the sslmode setting in your DATABASE_URL.';
+  }
+  if (code === '3D000' || lower.includes('database') && lower.includes('does not exist')) {
+    return 'The target database in DATABASE_URL does not exist.';
+  }
+  return 'Database is temporarily unavailable while syncing your account. Please retry.';
 }
 
 function isUniqueEmailViolation(error: unknown): boolean {
@@ -295,7 +335,7 @@ export async function syncUserFromToken(
     }
     console.error('Database user synchronization failed:', getErrorMeta(error));
     throw new AccountSyncError(
-      'Database is temporarily unavailable while syncing your account. Please retry.',
+      getFriendlyDbSyncError(error),
       500,
       { cause: error }
     );

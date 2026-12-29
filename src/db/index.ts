@@ -15,11 +15,36 @@ function hasCloudSqlConfig(): boolean {
 }
 
 function getDatabaseUrl(): string | undefined {
-  return process.env['DATABASE_URL'] || process.env['POSTGRES_URL'] || undefined;
+  return (
+    process.env['DATABASE_URL'] ||
+    process.env['POSTGRES_URL'] ||
+    process.env['POSTGRES_URL_NON_POOLING'] ||
+    process.env['POSTGRES_PRISMA_URL'] ||
+    undefined
+  );
 }
 
 export function hasDatabaseConfig(): boolean {
   return hasCloudSqlConfig() || Boolean(getDatabaseUrl());
+}
+
+function getSslConfigForConnectionString(connectionString: string): boolean | { rejectUnauthorized: boolean } | undefined {
+  try {
+    const parsed = new URL(connectionString);
+    const host = parsed.hostname.toLowerCase();
+    const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    const sslMode = (parsed.searchParams.get('sslmode') || '').toLowerCase();
+    if (sslMode === 'disable') return false;
+    if (isLocal && !sslMode) return undefined;
+    // External managed Postgres (Neon, Supabase, Railway, Render) requires TLS;
+    // rejectUnauthorized: false avoids pg 8.x strict CA failures with poolers.
+    return { rejectUnauthorized: false };
+  } catch {
+    const isLocal =
+      connectionString.includes('localhost') ||
+      connectionString.includes('127.0.0.1');
+    return isLocal ? undefined : { rejectUnauthorized: false };
+  }
 }
 
 export const createPool = () => {
@@ -36,13 +61,9 @@ export const createPool = () => {
     } else {
       const connectionString = getDatabaseUrl();
       if (connectionString) {
-        const isLocal =
-          connectionString.includes('localhost') ||
-          connectionString.includes('127.0.0.1');
-        const hasSslMode = connectionString.includes('sslmode=');
         global._postgresPool = new Pool({
           connectionString,
-          ssl: isLocal || hasSslMode ? undefined : { rejectUnauthorized: false },
+          ssl: getSslConfigForConnectionString(connectionString),
           max: 10,
           connectionTimeoutMillis: 10000,
         });

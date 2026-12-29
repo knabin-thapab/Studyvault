@@ -1,0 +1,56 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-serif: var(--font-fraunces), Georgia, Cambria, serif;
+  --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --canvas: #FAF9F6;
+  --surface: #FFFFFF;
+  --surface-subtle: #F2F0EB;
+  --border-hairline: #E4E0D8;
+  --ink: #1C1917;
+  --ink-muted: #66615B;
+  --accent: #1E3A8A;
+  --accent-hover: #172E6E;
+}
+
+.dark {
+  --canvas: #111110;
+  --surface: #181817;
+  --surface-subtle: #222220;
+  --border-hairline: #2E2D2A;
+  --ink: #F5F5F4;
+  --ink-muted: #A8A29E;
+  --accent: #3B82F6;
+  --accent-hover: #60A5FA;
+}
+
+html,
+body {
+  background-color: var(--canvas);
+  color: var(--ink);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Smooth focus rings across light/dark modes */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

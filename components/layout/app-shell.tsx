@@ -1,0 +1,315 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+import { useState } from 'react';
+import {
+  Bookmark,
+  Compass,
+  FolderLock,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Moon,
+  Settings,
+  Sun,
+  Upload,
+  User,
+  FileUp,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../providers/auth-provider';
+import { useTheme } from '../providers/theme-provider';
+import { formatBytes } from '../../src/lib/format';
+import { Button } from '../ui/button';
+import { cn } from '@/lib/utils';
+
+const WORKSPACE_LINKS = [
+  { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { href: '/vault', label: 'My Library', icon: FolderLock },
+  { href: '/uploads', label: 'My Uploads', icon: FileUp },
+  { href: '/favorites', label: 'Favorites', icon: Bookmark },
+  { href: '/upload', label: 'Upload Note', icon: Upload },
+  { href: '/explore', label: 'Explore Public', icon: Compass },
+];
+
+const ACCOUNT_LINKS = [
+  { href: '/profile', label: 'Profile', icon: User },
+  { href: '/settings', label: 'Settings', icon: Settings },
+];
+
+export function AppShell({
+  title,
+  breadcrumb,
+  actions,
+  children,
+  requireAuth = true,
+}: {
+  title: string;
+  breadcrumb?: string;
+  actions?: React.ReactNode;
+  children: React.ReactNode;
+  requireAuth?: boolean;
+}) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const { appUser, profile, loading, signOutUser } = useAuth();
+  const { theme, toggleTheme } = useTheme();
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const handleSignOut = async () => {
+    await signOutUser();
+    router.push('/');
+  };
+
+  const usedPct =
+    appUser && appUser.storageQuotaBytes > 0
+      ? Math.min(100, Math.round((appUser.storageUsedBytes / appUser.storageQuotaBytes) * 100))
+      : 0;
+
+  if (requireAuth && !loading && !appUser) {
+    return (
+      <div className="min-h-screen flex flex-col bg-[#FAF9F6] dark:bg-[#111110]">
+        <header className="border-b border-[#E4E0D8] dark:border-[#2E2D2A] h-16 flex items-center justify-between px-6">
+          <Link href="/" className="font-serif text-xl font-semibold text-[#1C1917] dark:text-[#F5F5F4]">
+            StudyVault
+          </Link>
+          <Button asChild size="sm">
+            <Link href="/explore">Explore Public PDFs</Link>
+          </Button>
+        </header>
+        <main className="flex-1 flex items-center justify-center px-6 py-20">
+          <div className="max-w-md w-full text-center space-y-5 border border-[#E4E0D8] dark:border-[#2E2D2A] bg-white dark:bg-[#181817] p-8 rounded-lg">
+            <h1 className="font-serif text-2xl font-semibold text-[#1C1917] dark:text-[#F5F5F4]">
+              Sign in required
+            </h1>
+            <p className="text-sm text-[#66615B] dark:text-[#A8A29E] leading-relaxed">
+              Guest users can browse and download public study PDFs freely. Sign in to access your
+              private document vault, uploads, folders, and saved favorites.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-3 justify-center pt-2">
+              <Button asChild>
+                <Link href={`/login?next=${encodeURIComponent(pathname)}`}>Sign In</Link>
+              </Button>
+              <Button asChild variant="outline">
+                <Link href="/register">Create Account</Link>
+              </Button>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex bg-[#FAF9F6] dark:bg-[#111110]">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex w-64 shrink-0 flex-col border-r border-[#E4E0D8] bg-white dark:border-[#2E2D2A] dark:bg-[#181817]">
+        <div className="h-16 flex items-center px-6 border-b border-[#E4E0D8] dark:border-[#2E2D2A]">
+          <Link
+            href="/"
+            className="font-serif text-xl font-semibold tracking-tight text-[#1C1917] dark:text-[#F5F5F4]"
+          >
+            StudyVault
+          </Link>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-3 py-5 space-y-6">
+          <div className="space-y-1">
+            {WORKSPACE_LINKS.map((item) => {
+              const Icon = item.icon;
+              const active = pathname === item.href;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={cn(
+                    'flex items-center gap-3 px-3 py-2 rounded-md text-sm font-medium transition-colors',
+                    active
+                      ? 'bg-[#F2F0EB] text-[#1E3A8A] dark:bg-[#222220] dark:text-[#60A5FA]'
+                      : 'text-[#57534E] hover:bg-[#F2F0EB]/70 hover:text-[#1C1917] dark:text-[#A8A29E] dark:hover:bg-[#222220] dark:hover:text-[#F5F5F4]'
+                  )}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+
+          <div className="space-y-1 pt-4 border-t border-[#E4E0D8] dark:border-[#2E2D2A]">
+            {ACCOUNT_LINKS.map((item) => {
+              const Icon = item.icon;
+              const active = pathname === item.href;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={cn(
+                    'flex items-center gap-3 px-3 py-2 rounded-md text-sm font-medium transition-colors',
+                    active
+                      ? 'bg-[#F2F0EB] text-[#1E3A8A] dark:bg-[#222220] dark:text-[#60A5FA]'
+                      : 'text-[#57534E] hover:bg-[#F2F0EB]/70 hover:text-[#1C1917] dark:text-[#A8A29E] dark:hover:bg-[#222220] dark:hover:text-[#F5F5F4]'
+                  )}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        </nav>
+
+        {/* Storage indicator + account footer */}
+        {appUser && (
+          <div className="border-t border-[#E4E0D8] p-4 space-y-4 dark:border-[#2E2D2A]">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-[#66615B] dark:text-[#A8A29E]">
+                <span>Vault storage</span>
+                <span className="font-mono tabular-nums">{usedPct}%</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[#F2F0EB] dark:bg-[#2E2D2A] overflow-hidden">
+                <div
+                  className="h-full bg-[#1E3A8A] dark:bg-[#3B82F6] transition-all"
+                  style={{ width: `${usedPct}%` }}
+                />
+              </div>
+              <p className="text-[11px] font-mono tabular-nums text-[#66615B] dark:text-[#A8A29E]">
+                {formatBytes(appUser.storageUsedBytes)} of {formatBytes(appUser.storageQuotaBytes)}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E4E0D8] dark:border-[#2E2D2A]">
+              <div className="min-w-0">
+                <p className="truncate text-xs font-medium text-[#1C1917] dark:text-[#F5F5F4]">
+                  {profile?.displayName || appUser.email}
+                </p>
+                <p className="truncate text-[11px] text-[#66615B] dark:text-[#A8A29E]">
+                  {appUser.email}
+                </p>
+              </div>
+              <div className="flex items-center shrink-0">
+                <button
+                  type="button"
+                  onClick={toggleTheme}
+                  aria-label="Toggle theme"
+                  className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#66615B] hover:bg-[#F2F0EB] dark:text-[#A8A29E] dark:hover:bg-[#222220]"
+                >
+                  {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  aria-label="Sign out"
+                  className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#66615B] hover:bg-[#F2F0EB] hover:text-[#B91C1C] dark:text-[#A8A29E] dark:hover:bg-[#222220]"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {sidebarOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/40"
+            onClick={() => setSidebarOpen(false)}
+          />
+          <aside className="relative w-72 max-w-[85vw] flex flex-col bg-white dark:bg-[#181817] border-r border-[#E4E0D8] dark:border-[#2E2D2A]">
+            <div className="h-16 flex items-center justify-between px-5 border-b border-[#E4E0D8] dark:border-[#2E2D2A]">
+              <Link href="/" className="font-serif text-xl font-semibold text-[#1C1917] dark:text-[#F5F5F4]">
+                StudyVault
+              </Link>
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(false)}
+                aria-label="Close sidebar"
+                className="h-9 w-9 inline-flex items-center justify-center rounded-md"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+              {[...WORKSPACE_LINKS, ...ACCOUNT_LINKS].map((item) => {
+                const Icon = item.icon;
+                const active = pathname === item.href;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setSidebarOpen(false)}
+                    className={cn(
+                      'flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium',
+                      active
+                        ? 'bg-[#F2F0EB] text-[#1E3A8A] dark:bg-[#222220] dark:text-[#60A5FA]'
+                        : 'text-[#57534E] dark:text-[#A8A29E]'
+                    )}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </Link>
+                );
+              })}
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium text-[#B91C1C]"
+              >
+                <LogOut className="h-4 w-4 shrink-0" />
+                <span>Sign Out</span>
+              </button>
+            </nav>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="sticky top-0 z-30 h-16 flex items-center justify-between gap-4 border-b border-[#E4E0D8] bg-[#FAF9F6]/95 backdrop-blur-sm px-4 sm:px-8 dark:border-[#2E2D2A] dark:bg-[#111110]/95">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Open menu"
+              className="lg:hidden h-10 w-10 inline-flex items-center justify-center rounded-md hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="min-w-0">
+              {breadcrumb && (
+                <p className="text-[11px] text-[#66615B] dark:text-[#A8A29E] truncate">
+                  {breadcrumb}
+                </p>
+              )}
+              <h1 className="text-base sm:text-lg font-semibold text-[#1C1917] dark:text-[#F5F5F4] truncate">
+                {title}
+              </h1>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">{actions}</div>
+        </header>
+
+        <main className="flex-1 px-4 sm:px-8 py-8 max-w-6xl w-full mx-auto">
+          {loading && requireAuth ? (
+            <div className="space-y-4">
+              <div className="h-8 w-48 bg-[#F2F0EB] dark:bg-[#222220] rounded animate-pulse" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                {[1, 2, 3].map((i) => (
+                  <div
+                    key={i}
+                    className="h-48 rounded-lg border border-[#E4E0D8] dark:border-[#2E2D2A] bg-white dark:bg-[#181817] animate-pulse"
+                  />
+                ))}
+              </div>
+            </div>
+          ) : (
+            children
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

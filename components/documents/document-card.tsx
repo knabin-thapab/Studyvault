@@ -4,7 +4,6 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
-  Check,
   Download,
   Eye,
   FileText,
@@ -19,6 +18,7 @@ import { formatBytes, formatDate, getSubjectThumbnail } from '../../src/lib/form
 import { authFetch } from '../../src/lib/firebase';
 import { isHtmlDocument } from '../../src/lib/html-utils';
 import { useAuth } from '../providers/auth-provider';
+import { ShareSheet } from './share-sheet';
 
 export interface DocumentSummary {
   id: number;
@@ -59,7 +59,7 @@ export function DocumentCard({
   const { appUser } = useAuth();
   const [favorited, setFavorited] = useState(Boolean(doc.isFavorited));
   const [favPending, setFavPending] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
   const [avgRating, setAvgRating] = useState<number | null>(doc.averageRating ?? null);
   const [ratingCount, setRatingCount] = useState<number>(doc.ratingCount ?? 0);
@@ -153,45 +153,10 @@ export function DocumentCard({
     }
   };
 
-  const handleCopyShareLink = async (e: React.MouseEvent) => {
+  const handleOpenSharePanel = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const url = `${window.location.origin}/documents/${doc.id}`;
-    let ok = false;
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(url);
-        ok = true;
-      }
-    } catch {
-      ok = false;
-    }
-    if (!ok) {
-      try {
-        const input = document.createElement('textarea');
-        input.value = url;
-        input.setAttribute('readonly', '');
-        input.style.position = 'fixed';
-        input.style.opacity = '0';
-        document.body.appendChild(input);
-        input.select();
-        ok = document.execCommand('copy');
-        document.body.removeChild(input);
-      } catch {
-        ok = false;
-      }
-    }
-    if (ok) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-      toast.success(
-        doc.visibility === 'private'
-          ? 'Link copied (only you and invited users can open it).'
-          : 'Share link copied.'
-      );
-    } else {
-      toast.error('Could not copy link. Please copy it from the document page.');
-    }
+    setShareOpen(true);
   };
 
   const handleSelectRating = async (e: React.MouseEvent, star: number) => {
@@ -413,16 +378,12 @@ export function DocumentCard({
             </Link>
             <button
               type="button"
-              onClick={handleCopyShareLink}
-              aria-label={`Copy share link for ${doc.title}`}
-              title="Copy share link"
+              onClick={handleOpenSharePanel}
+              aria-label={`Share ${doc.title}`}
+              title="Share document"
               className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#57534E] hover:bg-[#F2F0EB] hover:text-[#1E3A8A] transition-colors dark:text-[#A8A29E] dark:hover:bg-[#222220] dark:hover:text-[#60A5FA]"
             >
-              {copied ? (
-                <Check className="h-4 w-4 text-[#16A34A] dark:text-[#4ADE80]" />
-              ) : (
-                <Share2 className="h-4 w-4" />
-              )}
+              <Share2 className="h-4 w-4" />
             </button>
             <button
               type="button"
@@ -443,6 +404,14 @@ export function DocumentCard({
           </p>
         )}
       </div>
+      <ShareSheet
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        documentId={doc.id}
+        title={doc.title}
+        subject={doc.categoryName || doc.subject}
+        visibility={doc.visibility}
+      />
     </article>
   );
 }

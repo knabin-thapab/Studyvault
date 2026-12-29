@@ -15,6 +15,7 @@ interface CategoryItem {
   slug: string;
   name: string;
   publicCount: number;
+  docCount?: number;
   totalDownloads?: number;
 }
 
@@ -32,6 +33,7 @@ export function ExploreBrowser({
   const { appUser } = useAuth();
 
   const [categories, setCategories] = useState<CategoryItem[]>([]);
+  const [allScopeTotal, setAllScopeTotal] = useState<number | null>(null);
   const [docs, setDocs] = useState<DocumentSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -66,11 +68,25 @@ export function ExploreBrowser({
   }, [q]);
 
   useEffect(() => {
-    fetch('/api/categories')
-      .then((r) => r.json())
-      .then((d) => setCategories(d.categories ?? []))
+    let active = true;
+    const url = `/api/categories?scope=${effectiveScope}`;
+    const request = appUser
+      ? authFetch(url, { cache: 'no-store' }, false)
+      : fetch(url, { cache: 'no-store' });
+    request
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!active || !d) return;
+        setCategories(d.categories ?? []);
+        if (typeof d.totalCount === 'number') {
+          setAllScopeTotal(d.totalCount);
+        }
+      })
       .catch(() => {});
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [appUser, effectiveScope]);
 
   const fetchDocuments = useCallback(async () => {
     setLoading(true);
@@ -362,12 +378,14 @@ export function ExploreBrowser({
         >
           <span>All</span>
           <span className="font-mono text-[11px] tabular-nums opacity-75">
-            {categories.reduce((acc, c) => acc + c.publicCount, 0)}
+            {allScopeTotal ??
+              categories.reduce((acc, c) => acc + (c.docCount ?? c.publicCount), 0)}
           </span>
         </button>
         {categories.map((cat) => {
           const Icon = getCategoryIcon(cat.slug);
           const active = category === cat.slug;
+          const count = cat.docCount ?? cat.publicCount;
           return (
             <button
               key={cat.id}
@@ -386,7 +404,7 @@ export function ExploreBrowser({
               <Icon className="h-3.5 w-3.5" />
               <span>{cat.name}</span>
               <span className="font-mono text-[11px] tabular-nums opacity-75">
-                {cat.publicCount}
+                {count}
               </span>
             </button>
           );

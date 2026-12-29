@@ -135,12 +135,52 @@ async function extractTextOverlay(
   }
 }
 
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 3.0;
+const ZOOM_STEP = 0.2;
+
+function clampZoom(value: number): number {
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number(value.toFixed(2))));
+}
+
+function getHorizontalPadding(containerWidth: number): number {
+  return containerWidth < 640 ? 12 : 48;
+}
+
+function computeFitWidth(
+  containerWidth: number,
+  baseWidth: number
+): number {
+  const padding = getHorizontalPadding(containerWidth);
+  const available = Math.max(240, containerWidth - padding);
+  const responsiveFit = Math.min(1.5, Math.max(0.35, available / Math.max(1, baseWidth)));
+  return Math.floor(baseWidth * responsiveFit);
+}
+
+/**
+ * Caps canvas backing-store resolution to stay within mobile GPU memory budgets
+ * so Android Chrome / iOS Safari never freeze or crash during scrolling or zoom.
+ */
+function computeSafeDpr(cssWidth: number, cssHeight: number, isMobile: boolean): number {
+  const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const maxDpr = isMobile ? 1.5 : 2.0;
+  const maxPixels = isMobile ? 2_200_000 : 6_000_000;
+  const safeBase = Math.min(rawDpr, maxDpr);
+  const area = Math.max(1, cssWidth * cssHeight);
+  const pixelCapped = Math.sqrt(maxPixels / area);
+  return Math.max(0.75, Math.min(safeBase, pixelCapped));
+}
+
 function ContinuousPageCanvas({
   pdfDoc,
+  scrollRootRef,
   pageNumber,
   scale,
+  renderedScale,
   rotation,
   containerWidth,
+  defaultBaseWidth,
+  defaultAspect,
   tool,
   activeColor,
   annotations,
@@ -152,10 +192,14 @@ function ContinuousPageCanvas({
   onVisible,
 }: {
   pdfDoc: PdfDocLike;
+  scrollRootRef: React.RefObject<HTMLDivElement | null>;
   pageNumber: number;
   scale: number;
+  renderedScale: number;
   rotation: number;
   containerWidth: number;
+  defaultBaseWidth: number;
+  defaultAspect: number;
   tool: AnnotationTool;
   activeColor: AnnotationColor;
   annotations: PdfAnnotation[];
@@ -178,51 +222,118 @@ function ContinuousPageCanvas({
 }) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [isNearViewport, setIsNearViewport] = useState(pageNumber <= 2);
+  const [isRendered, setIsRendered] = useState(false);
+  const [measuredDims, setMeasuredDims] = useState<{ baseWidth: number; aspect: number } | null>(
+    null
+  );
   const [textItems, setTextItems] = useState<TextOverlayItem[]>([]);
 
+  // Track which page is currently visible for the page indicator
   useEffect(() => {
     const el = wrapperRef.current;
     if (!el) return;
+    const root = scrollRootRef.current ?? null;
     const obs = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
           onVisible(pageNumber);
         }
       },
-      { threshold: 0.45 }
+      { root, threshold: 0.35 }
     );
     obs.observe(el);
     return () => obs.disconnect();
-  }, [onVisible, pageNumber]);
+  }, [onVisible, pageNumber, scrollRootRef]);
+
+  // Virtualization: only render pages within ~700px of the scroll viewport
+  useEffect(() => {
+    const el = wrapperRef.current;
+    if (!el) return;
+    const root = scrollRootRef.current ?? null;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const near = Boolean(entries[0]?.isIntersecting);
+        setIsNearViewport(near);
+        if (!near) {
+          setIsRendered(false);
+          setTextItems((prev) => (prev.length > 0 ? [] : prev));
+        }
+      },
+      { root, rootMargin: '700px 0px' }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [scrollRootRef]);
+
+  const fallbackAspect = rotation % 180 === 0 ? defaultAspect : 1 / Math.max(0.25, defaultAspect);
+  const fallbackBaseWidth =
+    rotation % 180 === 0 ? defaultBaseWidth : Math.round(defaultBaseWidth * defaultAspect);
+  const pageDims = measuredDims ?? { baseWidth: fallbackBaseWidth, aspect: fallbackAspect };
+
+  const effectiveWidth = Math.max(200, containerWidth || 360);
+  const fitWidth = computeFitWidth(effectiveWidth, pageDims.baseWidth);
+  const displayWidth = Math.max(120, Math.floor(fitWidth * scale));
+  const displayHeight = Math.max(160, Math.floor(displayWidth * pageDims.aspect));
+  const needsTextOverlay = tool !== 'select' || effectiveWidth >= 768;
 
   useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!isNearViewport) {
+      // Immediately release GPU bitmap memory for far offscreen pages
+      if (canvas && (canvas.width > 0 || canvas.height > 0)) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      return;
+    }
+
+    if (!pdfDoc || !canvas || containerWidth <= 0) return;
+
     let cancelled = false;
     let task: PdfRenderTaskLike | null = null;
     async function render() {
-      const canvas = canvasRef.current;
-      if (!pdfDoc || !canvas) return;
+      const targetCanvas = canvasRef.current;
+      if (!targetCanvas) return;
       try {
         const page = await pdfDoc.getPage(pageNumber);
         if (cancelled) return;
         const baseViewport = page.getViewport({ scale: 1, rotation });
-        const horizontalPadding = containerWidth < 640 ? 16 : 56;
-        const responsiveFit = Math.min(
-          1.5,
-          Math.max(0.35, (containerWidth - horizontalPadding) / baseViewport.width)
+        const aspect = baseViewport.height / Math.max(1, baseViewport.width);
+        setMeasuredDims((prev) =>
+          prev &&
+          Math.abs(prev.baseWidth - baseViewport.width) < 1 &&
+          Math.abs(prev.aspect - aspect) < 0.005
+            ? prev
+            : { baseWidth: baseViewport.width, aspect }
         );
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const viewport = page.getViewport({ scale: responsiveFit * scale * dpr, rotation });
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
-        canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
-        canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
-        const ctx = canvas.getContext('2d');
+
+        const isMobile = containerWidth < 768;
+        const pageFitW = computeFitWidth(containerWidth, baseViewport.width);
+        const cssW = Math.max(120, Math.floor(pageFitW * renderedScale));
+        const cssH = Math.max(160, Math.floor(cssW * aspect));
+        const dpr = computeSafeDpr(cssW, cssH, isMobile);
+        const pdfScale = (cssW / Math.max(1, baseViewport.width)) * dpr;
+        const viewport = page.getViewport({ scale: pdfScale, rotation });
+
+        // Render onto backing store; CSS width/height stays 100% of wrapper for smooth zoom preview
+        targetCanvas.width = Math.floor(viewport.width);
+        targetCanvas.height = Math.floor(viewport.height);
+        const ctx = targetCanvas.getContext('2d', { alpha: false });
         if (!ctx) return;
-        task = page.render({ canvas, canvasContext: ctx, viewport });
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
+
+        task = page.render({ canvas: targetCanvas, canvasContext: ctx, viewport });
         await task.promise;
-        if (!cancelled) {
+        if (cancelled) return;
+        setIsRendered(true);
+
+        if (needsTextOverlay) {
           const items = await extractTextOverlay(page, baseViewport);
           if (!cancelled) setTextItems(items);
+        } else {
+          setTextItems((prev) => (prev.length > 0 ? [] : prev));
         }
       } catch {
         // Ignore cancelled renders
@@ -237,16 +348,43 @@ function ContinuousPageCanvas({
         // Ignore
       }
     };
-  }, [containerWidth, pageNumber, pdfDoc, rotation, scale]);
+  }, [
+    containerWidth,
+    isNearViewport,
+    needsTextOverlay,
+    pageNumber,
+    pdfDoc,
+    renderedScale,
+    rotation,
+  ]);
 
   return (
     <div
       ref={wrapperRef}
       id={`pdf-page-${pageNumber}`}
-      className="flex flex-col items-center gap-1.5"
+      className="mx-auto flex flex-col items-center gap-1.5"
     >
-      <div className="relative [container-type:inline-size] rounded-sm bg-white shadow-md">
-        <canvas ref={canvasRef} aria-label={`Page ${pageNumber}`} className="block rounded-sm" />
+      {/* Explicit width & height prevents container-type:inline-size from collapsing to 0px */}
+      <div
+        style={{ width: displayWidth, height: displayHeight }}
+        className="relative [container-type:inline-size] rounded-sm bg-white shadow-sm ring-1 ring-black/5 dark:shadow-md dark:ring-white/10"
+      >
+        <canvas
+          ref={canvasRef}
+          aria-label={`Page ${pageNumber}`}
+          className={`block h-full w-full rounded-sm transition-opacity duration-150 ${
+            isRendered ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+        {!isRendered && (
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-sm bg-white">
+            <div className="h-2.5 w-2/3 rounded bg-[#EFECE6]" />
+            <div className="h-2.5 w-1/2 rounded bg-[#F5F3EE]" />
+            <span className="mt-1 text-[11px] font-mono tabular-nums text-[#A8A29E]">
+              Page {pageNumber}
+            </span>
+          </div>
+        )}
         <PdfAnnotationLayer
           pageNumber={pageNumber}
           tool={tool}
@@ -307,8 +445,28 @@ function PdfCanvasViewer({
     startDist: number;
     startScale: number;
     lastRatio: number;
+    originX: number;
+    originY: number;
+    viewportMidX: number;
+    viewportMidY: number;
+    rafId: number | null;
     active: boolean;
-  }>({ startDist: 0, startScale: 1, lastRatio: 1, active: false });
+  }>({
+    startDist: 0,
+    startScale: 1,
+    lastRatio: 1,
+    originX: 0,
+    originY: 0,
+    viewportMidX: 0,
+    viewportMidY: 0,
+    rafId: null,
+    active: false,
+  });
+  const scaleRef = useRef(1.0);
+  const viewModeRef = useRef<'single' | 'scroll'>('single');
+  const toolRef = useRef<AnnotationTool>('select');
+  const pageNumRef = useRef(1);
+  const numPagesRef = useRef(0);
   const swipeStateRef = useRef<{
     startX: number;
     startY: number;
@@ -326,8 +484,15 @@ function PdfCanvasViewer({
   const [pageNum, setPageNum] = useState(1);
   const [pageInput, setPageInput] = useState('1');
   const [scale, setScale] = useState(1.0);
+  const [renderedScale, setRenderedScale] = useState(1.0);
   const [rotation, setRotation] = useState(0);
   const [viewMode, setViewMode] = useState<'single' | 'scroll'>('single');
+  const [defaultBaseWidth, setDefaultBaseWidth] = useState(612);
+  const [defaultPageAspect, setDefaultPageAspect] = useState(1.294);
+  const [singlePageDims, setSinglePageDims] = useState<{ baseWidth: number; aspect: number }>({
+    baseWidth: 612,
+    aspect: 1.294,
+  });
   const [showThumbs, setShowThumbs] = useState(false);
   const [showNotesPanel, setShowNotesPanel] = useState(false);
   const [showAiDrawer, setShowAiDrawer] = useState(false);
@@ -335,7 +500,7 @@ function PdfCanvasViewer({
   const [showMobileTools, setShowMobileTools] = useState(false);
   const [notesFilter, setNotesFilter] = useState<'all' | 'highlight' | 'note'>('all');
   const [thumbs, setThumbs] = useState<{ page: number; dataUrl: string }[]>([]);
-  const [containerWidth, setContainerWidth] = useState(820);
+  const [containerWidth, setContainerWidth] = useState(0);
   const [loading, setLoading] = useState(true);
   const [rendering, setRendering] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -350,12 +515,39 @@ function PdfCanvasViewer({
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | number | null>(null);
   const [singleTextItems, setSingleTextItems] = useState<TextOverlayItem[]>([]);
 
+  // Keep refs synchronized for native touch listeners
+  useEffect(() => {
+    scaleRef.current = scale;
+  }, [scale]);
+  useEffect(() => {
+    viewModeRef.current = viewMode;
+  }, [viewMode]);
+  useEffect(() => {
+    toolRef.current = tool;
+  }, [tool]);
+  useEffect(() => {
+    pageNumRef.current = pageNum;
+  }, [pageNum]);
+  useEffect(() => {
+    numPagesRef.current = numPages;
+  }, [numPages]);
+
+  // Debounce heavy PDF.js vector re-rendering while zoom buttons/pinch update CSS size at 60fps
+  useEffect(() => {
+    if (Math.abs(renderedScale - scale) < 0.001) return;
+    const timer = window.setTimeout(() => {
+      setRenderedScale(scale);
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [renderedScale, scale]);
+
   // On mobile viewports, default to continuous scroll & fit-width for comfortable thumb reading
   useEffect(() => {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       queueMicrotask(() => {
         setViewMode('scroll');
         setScale(1.0);
+        setRenderedScale(1.0);
       });
     }
   }, []);
@@ -565,12 +757,15 @@ function PdfCanvasViewer({
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
-    const update = () => setContainerWidth(Math.max(320, el.clientWidth));
+    const update = () => {
+      const next = Math.floor(el.clientWidth);
+      if (next > 0) setContainerWidth((prev) => (Math.abs(prev - next) >= 2 ? next : prev));
+    };
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [showNotesPanel, showThumbs]);
+  }, [showNotesPanel, showThumbs, isFullscreen]);
 
   const renderSinglePage = useCallback(
     async (
@@ -578,10 +773,11 @@ function PdfCanvasViewer({
       targetPage: number,
       targetScale: number,
       targetRotation: number,
-      width: number
+      width: number,
+      extractText: boolean
     ) => {
       const canvas = canvasRef.current;
-      if (!targetDoc || !canvas) return;
+      if (!targetDoc || !canvas || width <= 0) return;
 
       if (renderTaskRef.current) {
         try {
@@ -595,30 +791,38 @@ function PdfCanvasViewer({
       try {
         const page = await targetDoc.getPage(targetPage);
         const baseViewport = page.getViewport({ scale: 1, rotation: targetRotation });
-        const horizontalPadding = width < 640 ? 16 : 48;
-        const responsiveFit = Math.min(
-          1.5,
-          Math.max(0.35, (width - horizontalPadding) / baseViewport.width)
+        const aspect = baseViewport.height / Math.max(1, baseViewport.width);
+        setSinglePageDims((prev) =>
+          Math.abs(prev.baseWidth - baseViewport.width) < 1 && Math.abs(prev.aspect - aspect) < 0.005
+            ? prev
+            : { baseWidth: baseViewport.width, aspect }
         );
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const viewport = page.getViewport({
-          scale: responsiveFit * targetScale * dpr,
-          rotation: targetRotation,
-        });
+
+        const isMobile = width < 768;
+        const pageFitW = computeFitWidth(width, baseViewport.width);
+        const cssW = Math.max(120, Math.floor(pageFitW * targetScale));
+        const cssH = Math.max(160, Math.floor(cssW * aspect));
+        const dpr = computeSafeDpr(cssW, cssH, isMobile);
+        const pdfScale = (cssW / Math.max(1, baseViewport.width)) * dpr;
+        const viewport = page.getViewport({ scale: pdfScale, rotation: targetRotation });
 
         canvas.width = Math.floor(viewport.width);
         canvas.height = Math.floor(viewport.height);
-        canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
-        canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
 
-        const ctx = canvas.getContext('2d');
+        const ctx = canvas.getContext('2d', { alpha: false });
         if (!ctx) return;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
         const task = page.render({ canvas, canvasContext: ctx, viewport });
         renderTaskRef.current = task;
         await task.promise;
-        const items = await extractTextOverlay(page, baseViewport);
-        setSingleTextItems(items);
+        if (extractText) {
+          const items = await extractTextOverlay(page, baseViewport);
+          setSingleTextItems(items);
+        } else {
+          setSingleTextItems((prev) => (prev.length > 0 ? [] : prev));
+        }
       } catch (err: unknown) {
         if ((err as { name?: string })?.name !== 'RenderingCancelledException') {
           console.error('PDF page render error:', err);
@@ -664,6 +868,20 @@ function PdfCanvasViewer({
           return;
         }
         const startPage = Math.max(1, Math.min(loadedDoc.numPages, initialPage || 1));
+        // Measure page 1 aspect ratio immediately so placeholders match true page dimensions
+        try {
+          const firstPage = await loadedDoc.getPage(startPage);
+          if (active) {
+            const firstVp = firstPage.getViewport({ scale: 1 });
+            const aspect = firstVp.height / Math.max(1, firstVp.width);
+            setDefaultBaseWidth(firstVp.width);
+            setDefaultPageAspect(aspect);
+            setSinglePageDims({ baseWidth: firstVp.width, aspect });
+          }
+        } catch {
+          // Keep A4/Letter defaults
+        }
+        if (!active) return;
         setPdfDoc(loadedDoc);
         setNumPages(loadedDoc.numPages);
         setPageNum(startPage);
@@ -704,19 +922,20 @@ function PdfCanvasViewer({
   }, [initialPage, previewUrl]);
 
   useEffect(() => {
-    if (viewMode === 'single' && !loading && !error && numPages > 0 && pdfDoc) {
+    if (viewMode === 'single' && !loading && !error && numPages > 0 && pdfDoc && containerWidth > 0) {
+      const needsText = tool !== 'select' || containerWidth >= 768;
       queueMicrotask(() => {
-        void renderSinglePage(pdfDoc, pageNum, scale, rotation, containerWidth);
+        void renderSinglePage(pdfDoc, pageNum, renderedScale, rotation, containerWidth, needsText);
       });
     }
-  }, [containerWidth, error, loading, numPages, pageNum, pdfDoc, renderSinglePage, rotation, scale, viewMode]);
+  }, [containerWidth, error, loading, numPages, pageNum, pdfDoc, renderSinglePage, renderedScale, rotation, tool, viewMode]);
 
   useEffect(() => {
     if (!showThumbs || !pdfDoc || thumbs.length > 0 || numPages === 0) return;
     let cancelled = false;
     const activeDoc = pdfDoc;
     async function buildThumbs() {
-      const limit = Math.min(numPages, 24);
+      const limit = Math.min(numPages, 36);
       const list: { page: number; dataUrl: string }[] = [];
       for (let p = 1; p <= limit; p++) {
         if (cancelled) return;
@@ -754,9 +973,11 @@ function PdfCanvasViewer({
       } else if (e.key === 'ArrowLeft' && pageNum > 1) {
         goPage(pageNum - 1);
       } else if (e.key === '+' || e.key === '=') {
-        setScale((s) => Math.min(2.4, Number((s + 0.15).toFixed(2))));
+        setScale((s) => clampZoom(s + ZOOM_STEP));
       } else if (e.key === '-') {
-        setScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))));
+        setScale((s) => clampZoom(s - ZOOM_STEP));
+      } else if (e.key === '0') {
+        setScale(1.0);
       } else if (e.key === 'Escape') {
         setActiveAnnotationId(null);
         setTool('select');
@@ -807,94 +1028,162 @@ function PdfCanvasViewer({
     setCssFullscreen(true);
   };
 
-  // Real mobile Chrome touch gestures: two-finger pinch zoom, double-tap zoom, swipe page flip
-  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length === 2) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchStateRef.current = {
-        startDist: Math.max(1, Math.hypot(dx, dy)),
-        startScale: scale,
-        lastRatio: 1,
-        active: true,
-      };
-      swipeStateRef.current.active = false;
-      return;
+  // Real midpoint-anchored zoom helper for buttons, double-tap, and pinch release
+  const applyZoomKeepingCenter = useCallback((nextRaw: number, clientX?: number, clientY?: number) => {
+    const prevScale = scaleRef.current;
+    const nextScale = clampZoom(nextRaw);
+    if (Math.abs(nextScale - prevScale) < 0.01) return;
+    const el = viewportRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      const focalX = clientX !== undefined ? clientX - rect.left : rect.width / 2;
+      const focalY = clientY !== undefined ? clientY - rect.top : rect.height / 2;
+      const ratio = nextScale / prevScale;
+      const targetScrollLeft = (el.scrollLeft + focalX) * ratio - focalX;
+      const targetScrollTop = (el.scrollTop + focalY) * ratio - focalY;
+      requestAnimationFrame(() => {
+        el.scrollLeft = Math.max(0, targetScrollLeft);
+        el.scrollTop = Math.max(0, targetScrollTop);
+      });
     }
-    if (e.touches.length === 1 && tool === 'select') {
-      const t = e.touches[0];
-      const now = Date.now();
-      const prev = lastTapRef.current;
-      if (
-        now - prev.time < 280 &&
-        Math.hypot(t.clientX - prev.x, t.clientY - prev.y) < 28 &&
-        !pinchStateRef.current.active
-      ) {
-        // Double-tap toggles comfortable zoom vs fit-width
-        lastTapRef.current = { time: 0, x: 0, y: 0 };
-        setScale((s) => (s > 1.25 ? 1.0 : 1.65));
-        return;
-      }
-      lastTapRef.current = { time: now, x: t.clientX, y: t.clientY };
+    setScale(nextScale);
+  }, []);
 
-      if (viewMode === 'single' && scale <= 1.15) {
-        swipeStateRef.current = {
-          startX: t.clientX,
-          startY: t.clientY,
-          startTime: now,
-          active: true,
-        };
-      }
-    }
-  };
+  // Native non-passive touch listeners for silky 60fps two-finger pinch-to-zoom,
+  // double-tap zoom, and single-page horizontal swipe without Chrome gesture fighting.
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
 
-  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length === 2 && pinchStateRef.current.active) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.hypot(dx, dy);
-      const rawRatio = dist / pinchStateRef.current.startDist;
-      const clampedScale = Math.min(2.6, Math.max(0.6, pinchStateRef.current.startScale * rawRatio));
-      const appliedRatio = clampedScale / pinchStateRef.current.startScale;
-      pinchStateRef.current.lastRatio = appliedRatio;
-      if (contentStageRef.current) {
-        contentStageRef.current.style.transformOrigin = 'center top';
-        contentStageRef.current.style.transform = `scale(${appliedRatio})`;
+    const resetPreview = () => {
+      if (pinchStateRef.current.rafId !== null) {
+        cancelAnimationFrame(pinchStateRef.current.rafId);
+        pinchStateRef.current.rafId = null;
       }
-    }
-  };
-
-  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (pinchStateRef.current.active && e.touches.length < 2) {
-      const committed = Number(
-        Math.min(2.6, Math.max(0.6, pinchStateRef.current.startScale * pinchStateRef.current.lastRatio)).toFixed(2)
-      );
-      pinchStateRef.current.active = false;
-      pinchStateRef.current.lastRatio = 1;
       if (contentStageRef.current) {
         contentStageRef.current.style.transform = '';
+        contentStageRef.current.style.transformOrigin = '';
       }
-      if (Math.abs(committed - scale) >= 0.04) {
-        setScale(committed);
-      }
-      return;
-    }
+    };
 
-    if (swipeStateRef.current.active && e.changedTouches.length === 1) {
-      const touch = e.changedTouches[0];
-      const dx = touch.clientX - swipeStateRef.current.startX;
-      const dy = touch.clientY - swipeStateRef.current.startY;
-      const dt = Date.now() - swipeStateRef.current.startTime;
-      swipeStateRef.current.active = false;
-      if (dt < 450 && Math.abs(dx) > 55 && Math.abs(dy) < 48) {
-        if (dx < 0 && pageNum < numPages) {
-          goPage(pageNum + 1);
-        } else if (dx > 0 && pageNum > 1) {
-          goPage(pageNum - 1);
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dx = t0.clientX - t1.clientX;
+        const dy = t0.clientY - t1.clientY;
+        const rect = el.getBoundingClientRect();
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+        pinchStateRef.current = {
+          startDist: Math.max(1, Math.hypot(dx, dy)),
+          startScale: scaleRef.current,
+          lastRatio: 1,
+          originX: el.scrollLeft + (midX - rect.left),
+          originY: el.scrollTop + (midY - rect.top),
+          viewportMidX: midX,
+          viewportMidY: midY,
+          rafId: null,
+          active: true,
+        };
+        swipeStateRef.current.active = false;
+        return;
+      }
+
+      if (e.touches.length === 1 && toolRef.current === 'select') {
+        const t = e.touches[0];
+        const now = Date.now();
+        const prev = lastTapRef.current;
+        if (
+          now - prev.time < 280 &&
+          Math.hypot(t.clientX - prev.x, t.clientY - prev.y) < 30 &&
+          !pinchStateRef.current.active
+        ) {
+          lastTapRef.current = { time: 0, x: 0, y: 0 };
+          const target = scaleRef.current > 1.2 ? 1.0 : 1.75;
+          applyZoomKeepingCenter(target, t.clientX, t.clientY);
+          return;
+        }
+        lastTapRef.current = { time: now, x: t.clientX, y: t.clientY };
+
+        if (viewModeRef.current === 'single' && scaleRef.current <= 1.15) {
+          swipeStateRef.current = {
+            startX: t.clientX,
+            startY: t.clientY,
+            startTime: now,
+            active: true,
+          };
         }
       }
-    }
-  };
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStateRef.current.active) {
+        // Non-passive preventDefault stops Android Chrome/Safari from fighting the pinch
+        e.preventDefault();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+        const rawRatio = dist / pinchStateRef.current.startDist;
+        const clampedScale = clampZoom(pinchStateRef.current.startScale * rawRatio);
+        const appliedRatio = clampedScale / pinchStateRef.current.startScale;
+        pinchStateRef.current.lastRatio = appliedRatio;
+        pinchStateRef.current.viewportMidX = (t0.clientX + t1.clientX) / 2;
+        pinchStateRef.current.viewportMidY = (t0.clientY + t1.clientY) / 2;
+
+        if (pinchStateRef.current.rafId === null) {
+          pinchStateRef.current.rafId = requestAnimationFrame(() => {
+            pinchStateRef.current.rafId = null;
+            if (contentStageRef.current && pinchStateRef.current.active) {
+              contentStageRef.current.style.transformOrigin = `${pinchStateRef.current.originX}px ${pinchStateRef.current.originY}px`;
+              contentStageRef.current.style.transform = `scale(${pinchStateRef.current.lastRatio})`;
+            }
+          });
+        }
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (pinchStateRef.current.active && e.touches.length < 2) {
+        const { startScale, lastRatio, viewportMidX, viewportMidY } = pinchStateRef.current;
+        const committed = clampZoom(startScale * lastRatio);
+        pinchStateRef.current.active = false;
+        pinchStateRef.current.lastRatio = 1;
+        resetPreview();
+        if (Math.abs(committed - startScale) >= 0.03) {
+          applyZoomKeepingCenter(committed, viewportMidX, viewportMidY);
+        }
+        return;
+      }
+
+      if (swipeStateRef.current.active && e.changedTouches.length === 1) {
+        const touch = e.changedTouches[0];
+        const dx = touch.clientX - swipeStateRef.current.startX;
+        const dy = touch.clientY - swipeStateRef.current.startY;
+        const dt = Date.now() - swipeStateRef.current.startTime;
+        swipeStateRef.current.active = false;
+        if (dt < 450 && Math.abs(dx) > 55 && Math.abs(dy) < 48) {
+          if (dx < 0 && pageNumRef.current < numPagesRef.current) {
+            goPage(pageNumRef.current + 1);
+          } else if (dx > 0 && pageNumRef.current > 1) {
+            goPage(pageNumRef.current - 1);
+          }
+        }
+      }
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    return () => {
+      resetPreview();
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [applyZoomKeepingCenter, goPage]);
 
   const handlePageJump = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1075,12 +1364,15 @@ function PdfCanvasViewer({
     </>
   );
 
+  const effectiveContainerWidth = Math.max(240, containerWidth || 360);
+  const singleFitWidth = computeFitWidth(effectiveContainerWidth, singlePageDims.baseWidth);
+  const singleDisplayWidth = Math.max(120, Math.floor(singleFitWidth * scale));
+  const singleDisplayHeight = Math.max(160, Math.floor(singleDisplayWidth * singlePageDims.aspect));
+
   return (
-    <motion.div
+    <div
       ref={containerRef}
-      layout
-      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-      className={`flex flex-col overflow-hidden border border-[#E4E0D8] bg-[#EAE7E0] dark:border-[#2E2D2A] dark:bg-[#0D0D0C] ${
+      className={`flex flex-col overflow-hidden border border-[#E4E0D8] bg-[#ECE9E2] dark:border-[#2E2D2A] dark:bg-[#232320] ${
         cssFullscreen
           ? 'fixed inset-0 z-[100] h-[100dvh] w-screen rounded-none border-0'
           : nativeFullscreen
@@ -1089,9 +1381,7 @@ function PdfCanvasViewer({
       }`}
     >
       {/* Compact Primary Toolbar */}
-      <motion.div
-        layout
-        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+      <div
         className="flex items-center justify-between gap-1.5 border-b border-[#E4E0D8] bg-white px-2 sm:px-3 py-1.5 sm:py-2 dark:border-[#2E2D2A] dark:bg-[#181817] shrink-0"
       >
         <div className="flex items-center gap-1 min-w-0">
@@ -1281,38 +1571,32 @@ function PdfCanvasViewer({
             )}
           </button>
 
-          <motion.button
+          <button
             type="button"
-            whileTap={{ scale: 0.88 }}
-            onClick={() => setScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
+            onClick={() => applyZoomKeepingCenter(scale - ZOOM_STEP)}
+            disabled={scale <= MIN_ZOOM + 0.01}
             aria-label="Zoom out"
-            className="hidden md:inline-flex h-9 w-9 items-center justify-center rounded-md hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
+            className="hidden md:inline-flex h-9 w-9 items-center justify-center rounded-md hover:bg-[#F2F0EB] disabled:opacity-40 active:scale-95 transition-transform dark:hover:bg-[#222220]"
           >
             <ZoomOut className="h-4 w-4" />
-          </motion.button>
-          <div className="hidden md:flex w-11 h-6 items-center justify-center overflow-hidden">
-            <AnimatePresence mode="popLayout" initial={false}>
-              <motion.span
-                key={Math.round(scale * 100)}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.14 }}
-                className="text-xs font-mono tabular-nums text-[#57534E] dark:text-[#A8A29E]"
-              >
-                {Math.round(scale * 100)}%
-              </motion.span>
-            </AnimatePresence>
-          </div>
-          <motion.button
+          </button>
+          <button
             type="button"
-            whileTap={{ scale: 0.88 }}
-            onClick={() => setScale((s) => Math.min(2.6, Number((s + 0.15).toFixed(2))))}
+            onClick={() => applyZoomKeepingCenter(1.0)}
+            title="Reset zoom to fit width (0)"
+            className="hidden md:inline-flex h-9 min-w-[46px] px-1.5 items-center justify-center rounded-md text-xs font-mono tabular-nums text-[#57534E] hover:bg-[#F2F0EB] dark:text-[#A8A29E] dark:hover:bg-[#222220]"
+          >
+            {Math.round(scale * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => applyZoomKeepingCenter(scale + ZOOM_STEP)}
+            disabled={scale >= MAX_ZOOM - 0.01}
             aria-label="Zoom in"
-            className="hidden md:inline-flex h-9 w-9 items-center justify-center rounded-md hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
+            className="hidden md:inline-flex h-9 w-9 items-center justify-center rounded-md hover:bg-[#F2F0EB] disabled:opacity-40 active:scale-95 transition-transform dark:hover:bg-[#222220]"
           >
             <ZoomIn className="h-4 w-4" />
-          </motion.button>
+          </button>
           <motion.button
             type="button"
             whileTap={{ scale: 0.9, rotate: 45 }}
@@ -1351,7 +1635,7 @@ function PdfCanvasViewer({
             </Button>
           )}
         </div>
-      </motion.div>
+      </div>
 
       {/* Collapsible Mobile Annotation & Rotate Tray */}
       <AnimatePresence initial={false}>
@@ -1432,23 +1716,20 @@ function PdfCanvasViewer({
           )}
         </AnimatePresence>
 
-        {/* Scrollable PDF Viewport with Pinch-to-Zoom / Double-Tap / Swipe */}
+        {/* Scrollable PDF Viewport (normal block scroll prevents left-edge clipping when zoomed) */}
         <div
           ref={viewportRef}
-          onTouchStart={handleTouchStart}
-          onTouchMove={handleTouchMove}
-          onTouchEnd={handleTouchEnd}
-          className="relative flex flex-1 flex-col items-center overflow-auto [-webkit-overflow-scrolling:touch] p-2 sm:p-8 [touch-action:pan-x_pan-y]"
+          className="relative flex-1 overflow-auto [-webkit-overflow-scrolling:touch] p-1.5 sm:p-6 [touch-action:pan-x_pan-y]"
         >
           {loading && (
-            <div className="flex flex-col items-center justify-center gap-3 py-24 text-[#57534E] dark:text-[#A8A29E]">
+            <div className="flex flex-col items-center justify-center gap-3 py-24 text-[#57534E] dark:text-[#D6D3D1]">
               <Loader2 className="h-6 w-6 animate-spin" />
               <p className="text-sm">Loading PDF preview…</p>
             </div>
           )}
 
           {!loading && error && (
-            <div className="flex max-w-md flex-col items-center justify-center gap-3 rounded-lg border border-[#E4E0D8] bg-white p-6 sm:p-8 text-center dark:border-[#2E2D2A] dark:bg-[#181817] my-12">
+            <div className="mx-auto flex max-w-md flex-col items-center justify-center gap-3 rounded-lg border border-[#E4E0D8] bg-white p-6 sm:p-8 text-center dark:border-[#2E2D2A] dark:bg-[#181817] my-12">
               <AlertCircle className="h-8 w-8 text-[#B91C1C]" />
               <h3 className="font-medium text-[#1C1917] dark:text-[#F5F5F4]">
                 Preview unavailable
@@ -1466,25 +1747,25 @@ function PdfCanvasViewer({
           )}
 
           {!loading && !error && (
-            <div ref={contentStageRef} className="flex flex-col items-center will-change-transform">
+            <div
+              ref={contentStageRef}
+              className="mx-auto min-w-full w-fit will-change-transform"
+            >
               {viewMode === 'single' && (
-                <motion.div
+                <div
                   key={`page-${pageNum}`}
-                  layout
-                  initial={{ opacity: 0.65, scale: 0.985 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                  className="relative [container-type:inline-size] rounded-sm bg-white shadow-md will-change-transform"
+                  style={{ width: singleDisplayWidth, height: singleDisplayHeight }}
+                  className="relative mx-auto [container-type:inline-size] rounded-sm bg-white shadow-sm ring-1 ring-black/5 dark:shadow-md dark:ring-white/10"
                 >
                   {rendering && (
-                    <div className="pointer-events-none absolute right-3 top-3 z-40 rounded bg-black/60 px-2 py-1 text-[11px] text-white">
-                      Rendering…
+                    <div className="pointer-events-none absolute right-2.5 top-2.5 z-40 rounded bg-black/55 px-2 py-0.5 text-[11px] text-white">
+                      Updating…
                     </div>
                   )}
                   <canvas
                     ref={canvasRef}
                     aria-label={`Page ${pageNum} of ${title}`}
-                    className="block rounded-sm"
+                    className="block h-full w-full rounded-sm"
                   />
                   <PdfAnnotationLayer
                     pageNumber={pageNum}
@@ -1498,19 +1779,23 @@ function PdfCanvasViewer({
                     onUpdate={handleUpdateAnnotation}
                     onDelete={handleDeleteAnnotation}
                   />
-                </motion.div>
+                </div>
               )}
 
               {viewMode === 'scroll' && pdfDoc && (
-                <div className="flex flex-col items-center gap-4 sm:gap-8 pb-6 sm:pb-8">
+                <div className="flex flex-col gap-3 sm:gap-6 pb-6 sm:pb-8">
                   {Array.from({ length: numPages }, (_, idx) => idx + 1).map((p) => (
                     <ContinuousPageCanvas
                       key={p}
                       pdfDoc={pdfDoc}
+                      scrollRootRef={viewportRef}
                       pageNumber={p}
                       scale={scale}
+                      renderedScale={renderedScale}
                       rotation={rotation}
                       containerWidth={containerWidth}
+                      defaultBaseWidth={defaultBaseWidth}
+                      defaultAspect={defaultPageAspect}
                       tool={tool}
                       activeColor={activeColor}
                       annotations={annotations}
@@ -1581,15 +1866,16 @@ function PdfCanvasViewer({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
+            onClick={() => applyZoomKeepingCenter(scale - ZOOM_STEP)}
+            disabled={scale <= MIN_ZOOM + 0.01}
             aria-label="Zoom out"
-            className="h-10 w-10 inline-flex items-center justify-center rounded-md bg-[#F2F0EB] active:bg-[#E4E0D8] dark:bg-[#222220]"
+            className="h-10 w-10 inline-flex items-center justify-center rounded-md bg-[#F2F0EB] active:bg-[#E4E0D8] disabled:opacity-40 dark:bg-[#222220]"
           >
             <ZoomOut className="h-4 w-4" />
           </button>
           <button
             type="button"
-            onClick={() => setScale(1.0)}
+            onClick={() => applyZoomKeepingCenter(1.0)}
             title="Reset zoom to fit width"
             className="h-10 min-w-[46px] px-1.5 inline-flex items-center justify-center rounded-md text-xs font-mono tabular-nums text-[#44403C] active:bg-[#F2F0EB] dark:text-[#D6D3D1] dark:active:bg-[#222220]"
           >
@@ -1597,9 +1883,10 @@ function PdfCanvasViewer({
           </button>
           <button
             type="button"
-            onClick={() => setScale((s) => Math.min(2.6, Number((s + 0.15).toFixed(2))))}
+            onClick={() => applyZoomKeepingCenter(scale + ZOOM_STEP)}
+            disabled={scale >= MAX_ZOOM - 0.01}
             aria-label="Zoom in"
-            className="h-10 w-10 inline-flex items-center justify-center rounded-md bg-[#F2F0EB] active:bg-[#E4E0D8] dark:bg-[#222220]"
+            className="h-10 w-10 inline-flex items-center justify-center rounded-md bg-[#F2F0EB] active:bg-[#E4E0D8] disabled:opacity-40 dark:bg-[#222220]"
           >
             <ZoomIn className="h-4 w-4" />
           </button>
@@ -1669,6 +1956,6 @@ function PdfCanvasViewer({
           onHasSavedChange={setHasSavedAiSummary}
         />
       )}
-    </motion.div>
+    </div>
   );
 }

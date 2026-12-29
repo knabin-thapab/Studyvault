@@ -176,11 +176,15 @@ export function extractPlainTextFromHtml(rawHtml: string, maxChars = 60_000): st
 }
 
 function buildSystemInstruction(language: SummaryLanguage): string {
+  const mathRule =
+    'MATH FORMATTING RULE: Never use LaTeX delimiters ($, $$, \\( \\), \\[ \\]) and never output raw LaTeX commands (like \\frac, \\eta, \\cdot, \\Omega, \\sqrt, \\text) or spelled-out Greek words inside formulas (never write "eta", "alpha", "omega", "theta" in equations). Instead write clean textbook formulas using real Unicode symbols (η, α, β, γ, δ, Δ, θ, λ, μ, π, ρ, σ, Σ, φ, ω, Ω, √, ×, ·, ÷, ±, ≈, ≠, ≤, ≥, ∞, →, ², ³). Example: write "r_d = η·V_T / I_D" or "P = V² / R", never "$r_d = \\frac{\\eta V_T}{I_D}$" and never "r_d = eta V_T / I_D".';
+
   if (language === 'ne') {
     return [
       'You are an academic study assistant helping students prepare for exams.',
       'Write ALL explanations, overview, keyPoints, definitions, and examTopics in clear, natural Nepali (Devanagari script) that is easy for a college student to understand.',
       'Keep technical terms, acronyms, formulas, and standard English keywords in parentheses where helpful (for example: "भोल्टेज (Voltage)").',
+      mathRule,
       'Stay strictly grounded in the provided document content. Do not invent facts outside the notes.',
       'Keep each bullet point crisp and scannable for quick exam revision.',
     ].join(' ');
@@ -188,6 +192,7 @@ function buildSystemInstruction(language: SummaryLanguage): string {
   return [
     'You are an academic study assistant helping students prepare for exams.',
     'Write the overview, keyPoints, definitions, and examTopics in clear, concise, easy-to-revise English.',
+    mathRule,
     'Stay strictly grounded in the provided document content. Do not invent facts outside the notes.',
     'Keep each bullet point crisp and scannable for quick exam revision.',
   ].join(' ');

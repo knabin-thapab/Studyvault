@@ -18,6 +18,8 @@ import { toast } from 'sonner';
 import { Button } from '../ui/button';
 import { authFetch } from '../../src/lib/firebase';
 import { formatDate } from '../../src/lib/format';
+import { formatMathForCopy } from '../../src/lib/math-format';
+import { MathText } from './math-text';
 
 type SummaryLanguage = 'en' | 'ne';
 
@@ -53,23 +55,23 @@ function buildCopyText(summary: SummaryDto, docTitle: string): string {
     `${docTitle} — ${isNe ? 'AI सारांश' : 'AI Study Summary'}`,
     '',
     isNe ? 'मुख्य सारांश:' : 'Overview:',
-    summary.overview,
+    formatMathForCopy(summary.overview),
     '',
     isNe ? 'मुख्य बुँदाहरू:' : 'Key Points:',
-    ...summary.keyPoints.map((pt) => `• ${pt}`),
+    ...summary.keyPoints.map((pt) => `• ${formatMathForCopy(pt)}`),
   ];
 
   if (summary.definitions.length > 0) {
     lines.push('', isNe ? 'महत्वपूर्ण परिभाषाहरू:' : 'Key Definitions:');
     for (const def of summary.definitions) {
-      lines.push(`• ${def.term}: ${def.definition}`);
+      lines.push(`• ${formatMathForCopy(def.term)}: ${formatMathForCopy(def.definition)}`);
     }
   }
 
   if (summary.examTopics.length > 0) {
     lines.push('', isNe ? 'परीक्षामा आउन सक्ने विषयहरू:' : 'Likely Exam Topics:');
     for (const topic of summary.examTopics) {
-      lines.push(`• ${topic}`);
+      lines.push(`• ${formatMathForCopy(topic)}`);
     }
   }
 
@@ -371,7 +373,7 @@ export function AiSummaryPanel({
             {/* Overview */}
             <div className="rounded-lg bg-[#FAF9F6] border border-[#E4E0D8] p-4 dark:bg-[#111110] dark:border-[#2E2D2A]">
               <p className="text-sm leading-relaxed text-[#1C1917] dark:text-[#F5F5F4]">
-                {activeSummary.overview}
+                <MathText text={activeSummary.overview} />
               </p>
             </div>
 
@@ -386,7 +388,7 @@ export function AiSummaryPanel({
                   {activeSummary.keyPoints.map((point, idx) => (
                     <li key={idx} className="flex items-start gap-2.5 leading-relaxed">
                       <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#1E3A8A] dark:bg-[#60A5FA]" />
-                      <span>{point}</span>
+                      <span><MathText text={point} /></span>
                     </li>
                   ))}
                 </ul>
@@ -407,10 +409,10 @@ export function AiSummaryPanel({
                       className="rounded-lg border border-[#E4E0D8] bg-[#FAF9F6] p-3.5 space-y-1 dark:border-[#2E2D2A] dark:bg-[#111110]"
                     >
                       <dt className="text-xs font-semibold text-[#1E3A8A] dark:text-[#60A5FA]">
-                        {item.term}
+                        <MathText text={item.term} />
                       </dt>
                       <dd className="text-xs leading-relaxed text-[#44403C] dark:text-[#D6D3D1]">
-                        {item.definition}
+                        <MathText text={item.definition} />
                       </dd>
                     </div>
                   ))}
@@ -434,7 +436,7 @@ export function AiSummaryPanel({
                       <span className="font-mono text-xs tabular-nums text-[#78716C] pt-0.5">
                         {String(idx + 1).padStart(2, '0')}
                       </span>
-                      <span className="leading-relaxed">{topic}</span>
+                      <span className="leading-relaxed"><MathText text={topic} /></span>
                     </li>
                   ))}
                 </ul>

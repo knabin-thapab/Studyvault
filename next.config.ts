@@ -8,7 +8,7 @@ const nextConfig: NextConfig = {
   typescript: {
     ignoreBuildErrors: false,
   },
-  serverExternalPackages: ['pg', 'firebase-admin', 'pdf-lib'],
+  serverExternalPackages: ['pg', 'pdf-lib'],
   images: {
     unoptimized: true,
   },

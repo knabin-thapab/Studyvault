@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
-import type { DecodedIdToken } from 'firebase-admin/auth';
 import { eq } from 'drizzle-orm';
-import { adminAuth } from './firebase-admin.ts';
+import { adminAuth, type DecodedFirebaseIdToken as DecodedIdToken } from './firebase-admin.ts';
 import { db } from '../db/index.ts';
 import { profiles, users } from '../db/schema.ts';
 import { isAdminBearerToken, verifyAdminSessionToken } from './admin-auth.ts';

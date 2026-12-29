@@ -30,6 +30,11 @@ export const metadata: Metadata = {
   title: 'StudyVault — Student PDF Library & Private Document Vault',
   description:
     'Discover, preview, download, and privately organize university lecture notes, past exams, lab reports, and personal study PDFs.',
+  icons: {
+    icon: [{ url: '/icon.svg', type: 'image/svg+xml' }],
+    shortcut: '/icon.svg',
+    apple: '/icon.svg',
+  },
   openGraph: {
     title: 'StudyVault — Student PDF Library & Private Document Vault',
     description:

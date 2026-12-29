@@ -1,8 +1,19 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
-import { Bookmark, Check, Download, Eye, FileText, Globe, Link2, Lock, Share2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Bookmark,
+  Check,
+  Download,
+  Eye,
+  FileText,
+  Globe,
+  Link2,
+  Lock,
+  Share2,
+  Star,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { formatBytes, formatDate, getSubjectThumbnail } from '../../src/lib/format';
 import { authFetch } from '../../src/lib/firebase';
@@ -31,6 +42,9 @@ export interface DocumentSummary {
   uploaderName?: string;
   isFavorited?: boolean;
   folderId?: number | null;
+  averageRating?: number | null;
+  ratingCount?: number;
+  userRating?: number | null;
 }
 
 export function DocumentCard({
@@ -47,6 +61,64 @@ export function DocumentCard({
   const [favPending, setFavPending] = useState(false);
   const [copied, setCopied] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const [avgRating, setAvgRating] = useState<number | null>(doc.averageRating ?? null);
+  const [ratingCount, setRatingCount] = useState<number>(doc.ratingCount ?? 0);
+  const [userRating, setUserRating] = useState<number | null>(doc.userRating ?? null);
+  const [ratingOpen, setRatingOpen] = useState(false);
+  const [hoverStar, setHoverStar] = useState<number>(0);
+  const [ratingPending, setRatingPending] = useState(false);
+  const ratingRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (doc.averageRating !== undefined) return;
+    let active = true;
+    async function loadRating() {
+      try {
+        const url = `/api/documents/${doc.id}/rating`;
+        const res = appUser
+          ? await authFetch(url, { cache: 'no-store' })
+          : await fetch(url, { cache: 'no-store' });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          average?: number | null;
+          count?: number;
+          userRating?: number | null;
+        };
+        if (!active) return;
+        setAvgRating(data.average ?? null);
+        setRatingCount(data.count ?? 0);
+        setUserRating(data.userRating ?? null);
+      } catch {
+        // Non-fatal: badge stays in neutral Rate state
+      }
+    }
+    void loadRating();
+    return () => {
+      active = false;
+    };
+  }, [appUser, doc.averageRating, doc.id]);
+
+  useEffect(() => {
+    if (!ratingOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (ratingRef.current && !ratingRef.current.contains(e.target as Node)) {
+        setRatingOpen(false);
+        setHoverStar(0);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setRatingOpen(false);
+        setHoverStar(0);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [ratingOpen]);
 
   const thumb =
     doc.thumbnailUrl && !imgFailed
@@ -122,6 +194,40 @@ export function DocumentCard({
     }
   };
 
+  const handleSelectRating = async (e: React.MouseEvent, star: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!appUser) {
+      setRatingOpen(false);
+      setHoverStar(0);
+      toast.info('Sign in to rate study documents.');
+      return;
+    }
+    setRatingPending(true);
+    try {
+      const removing = userRating === star;
+      const res = await authFetch(`/api/documents/${doc.id}/rating`, {
+        method: removing ? 'DELETE' : 'POST',
+        body: removing ? undefined : JSON.stringify({ rating: star }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || 'Could not update rating.');
+        return;
+      }
+      setAvgRating(data.average ?? null);
+      setRatingCount(data.count ?? 0);
+      setUserRating(data.userRating ?? null);
+      setRatingOpen(false);
+      setHoverStar(0);
+      toast.success(removing ? 'Rating removed.' : `Rated ${star} out of 5.`);
+    } catch {
+      toast.error('Unable to save rating right now.');
+    } finally {
+      setRatingPending(false);
+    }
+  };
+
   const visibilityLabel =
     doc.visibility === 'private'
       ? 'Private'
@@ -157,7 +263,7 @@ export function DocumentCard({
       )}
 
       <div className="flex flex-1 flex-col p-4 sm:p-5">
-        {/* Quiet 1-line unboxed metadata kicker (no pills) */}
+        {/* Quiet 1-line unboxed metadata kicker + interactive star rating badge */}
         <div className="flex items-center justify-between gap-2 text-xs text-[#66615B] dark:text-[#A8A29E]">
           <div className="flex items-center gap-1.5 min-w-0 truncate">
             {doc.courseCode && (
@@ -170,12 +276,95 @@ export function DocumentCard({
             )}
             <span className="truncate">{doc.categoryName || doc.subject}</span>
           </div>
-          {doc.visibility !== 'public' && (
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0 text-[#57534E] dark:text-[#D6D3D1]">
-              <VisibilityIcon className="h-3 w-3" />
-              {visibilityLabel}
-            </span>
-          )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {doc.visibility !== 'public' && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0 text-[#57534E] dark:text-[#D6D3D1]">
+                <VisibilityIcon className="h-3 w-3" />
+                {visibilityLabel}
+              </span>
+            )}
+            <div ref={ratingRef} className="relative">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setRatingOpen((v) => !v);
+                  setHoverStar(0);
+                }}
+                aria-label={
+                  ratingCount > 0 && avgRating !== null
+                    ? `Rated ${avgRating.toFixed(1)} out of 5 from ${ratingCount} ${ratingCount === 1 ? 'rating' : 'ratings'}. Click to rate.`
+                    : `Rate ${doc.title}`
+                }
+                aria-expanded={ratingOpen}
+                title={userRating ? `Your rating: ${userRating}/5 (click to change)` : 'Rate this document'}
+                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
+                  ratingCount > 0 && avgRating !== null
+                    ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] hover:bg-[#FEF3C7] dark:border-[#78350F] dark:bg-[#451A03]/40 dark:text-[#FCD34D] dark:hover:bg-[#451A03]/70'
+                    : 'border-[#E4E0D8] bg-[#FAF9F6] text-[#57534E] hover:border-[#D6D1C7] hover:text-[#1C1917] dark:border-[#2E2D2A] dark:bg-[#222220] dark:text-[#A8A29E] dark:hover:text-[#F5F5F4]'
+                }`}
+              >
+                <Star
+                  className={`h-3 w-3 shrink-0 ${
+                    ratingCount > 0 || userRating
+                      ? 'fill-[#F59E0B] text-[#D97706] dark:fill-[#FBBF24] dark:text-[#FBBF24]'
+                      : ''
+                  }`}
+                />
+                {ratingCount > 0 && avgRating !== null ? (
+                  <>
+                    <span className="font-mono">{avgRating.toFixed(1)}</span>
+                    <span className="text-[10px] opacity-75">({ratingCount})</span>
+                  </>
+                ) : (
+                  <span>Rate</span>
+                )}
+              </button>
+
+              {ratingOpen && (
+                <div
+                  role="dialog"
+                  aria-label={`Rate ${doc.title}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onMouseLeave={() => setHoverStar(0)}
+                  className="absolute right-0 top-full z-20 mt-1.5 min-w-max rounded-lg border border-[#E4E0D8] bg-white px-2.5 py-2 shadow-md dark:border-[#2E2D2A] dark:bg-[#1E1D1B]"
+                >
+                  <div className="flex items-center gap-0.5">
+                    {[1, 2, 3, 4, 5].map((star) => {
+                      const active = hoverStar > 0 ? star <= hoverStar : star <= (userRating ?? 0);
+                      return (
+                        <button
+                          key={star}
+                          type="button"
+                          disabled={ratingPending}
+                          onMouseEnter={() => setHoverStar(star)}
+                          onFocus={() => setHoverStar(star)}
+                          onClick={(e) => handleSelectRating(e, star)}
+                          aria-label={`Rate ${star} ${star === 1 ? 'star' : 'stars'}`}
+                          className="rounded p-1 transition-transform hover:scale-110 disabled:opacity-50"
+                        >
+                          <Star
+                            className={`h-4 w-4 ${
+                              active
+                                ? 'fill-[#F59E0B] text-[#D97706] dark:fill-[#FBBF24] dark:text-[#FBBF24]'
+                                : 'text-[#C8C2B6] dark:text-[#57534E]'
+                            }`}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-1 text-center text-[10px] text-[#66615B] dark:text-[#A8A29E]">
+                    {userRating ? `You rated ${userRating}/5 · tap same to clear` : 'Tap a star to rate'}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
 
         <Link href={`/documents/${doc.id}`} className="mt-2 block">

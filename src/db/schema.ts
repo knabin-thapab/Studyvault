@@ -371,6 +371,26 @@ export const documentSummaries = pgTable(
   ]
 );
 
+export const documentRatings = pgTable(
+  'document_ratings',
+  {
+    id: serial('id').primaryKey(),
+    documentId: integer('document_id')
+      .references(() => documents.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    rating: integer('rating').notNull(), // 1..5
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_doc_ratings_user_doc').on(table.userId, table.documentId),
+    index('idx_doc_ratings_doc_id').on(table.documentId),
+  ]
+);
+
 // Relations
 export const usersRelations = relations(users, ({ one, many }) => ({
   profile: one(profiles, { fields: [users.id], references: [profiles.userId] }),
@@ -381,6 +401,7 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   recentViews: many(recentViews),
   annotations: many(documentAnnotations),
   summaries: many(documentSummaries),
+  ratings: many(documentRatings),
 }));
 
 export const documentsRelations = relations(documents, ({ one, many }) => ({
@@ -399,4 +420,5 @@ export const documentsRelations = relations(documents, ({ one, many }) => ({
   reports: many(reports),
   annotations: many(documentAnnotations),
   summaries: many(documentSummaries),
+  ratings: many(documentRatings),
 }));

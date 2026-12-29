@@ -1,4 +1,5 @@
 import { db, hasDatabaseConfig } from '../db/index.ts';
+import { ensureDatabaseSchema } from '../db/bootstrap.ts';
 import { documentCategories } from '../db/schema.ts';
 
 export const DEFAULT_CATEGORIES = [
@@ -46,6 +47,7 @@ export async function ensureSeeded(): Promise<void> {
 }
 
 async function runSeed() {
+  await ensureDatabaseSchema();
   await db
     .insert(documentCategories)
     .values(DEFAULT_CATEGORIES)

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { adminAuth, type DecodedFirebaseIdToken as DecodedIdToken } from './firebase-admin.ts';
 import { db, hasDatabaseConfig } from '../db/index.ts';
+import { ensureDatabaseSchema } from '../db/bootstrap.ts';
 import { profiles, users } from '../db/schema.ts';
 import { isAdminBearerToken, verifyAdminSessionToken } from './admin-auth.ts';
 
@@ -219,8 +220,15 @@ async function reconcileExistingEmailUser(
   );
 }
 
+function isMissingTableError(error: unknown): boolean {
+  const { code, message } = getErrorMeta(error);
+  const lower = message.toLowerCase();
+  return code === '42P01' || (lower.includes('relation') && lower.includes('does not exist'));
+}
+
 export async function syncUserFromToken(
-  decoded: DecodedIdToken
+  decoded: DecodedIdToken,
+  _retriedSchema = false
 ): Promise<AuthenticatedContext> {
   const email = (decoded.email ?? `${decoded.uid}@users.local`).toLowerCase();
   const displayName =
@@ -332,6 +340,14 @@ export async function syncUserFromToken(
   } catch (error) {
     if (error instanceof AccountSyncError) {
       throw error;
+    }
+    if (!_retriedSchema && isMissingTableError(error)) {
+      try {
+        await ensureDatabaseSchema(true);
+        return await syncUserFromToken(decoded, true);
+      } catch (bootstrapError) {
+        console.error('Automatic schema bootstrap failed:', getErrorMeta(bootstrapError));
+      }
     }
     console.error('Database user synchronization failed:', getErrorMeta(error));
     throw new AccountSyncError(

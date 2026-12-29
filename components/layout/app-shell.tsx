@@ -3,14 +3,18 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Bookmark,
   Compass,
   FolderLock,
+  Globe,
   LayoutDashboard,
+  Loader2,
   LogOut,
   Menu,
   Moon,
+  RefreshCw,
   Settings,
   Sun,
   Upload,
@@ -18,8 +22,10 @@ import {
   FileUp,
   X,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { useAuth } from '../providers/auth-provider';
 import { useTheme } from '../providers/theme-provider';
+import { setAuthPersistence, signInWithGoogle } from '../../src/lib/firebase';
 import { formatBytes } from '../../src/lib/format';
 import { Button } from '../ui/button';
 import { cn } from '@/lib/utils';
@@ -53,13 +59,58 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { appUser, profile, loading, signOutUser } = useAuth();
+  const {
+    firebaseUser,
+    appUser,
+    profile,
+    loading,
+    authError,
+    refreshProfile,
+    retryAuth,
+    signOutUser,
+  } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [inlineSigningIn, setInlineSigningIn] = useState(false);
+  const [retrying, setRetrying] = useState(false);
 
   const handleSignOut = async () => {
     await signOutUser();
     router.push('/');
+  };
+
+  const handleQuickGoogleSignIn = async () => {
+    setInlineSigningIn(true);
+    try {
+      await setAuthPersistence(true);
+      await signInWithGoogle();
+      const ok = await refreshProfile();
+      if (ok) {
+        toast.success('Signed in.');
+      } else {
+        toast.error('Signed in, but could not sync your account yet. Please retry.');
+      }
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/popup-closed-by-user') {
+        toast.info('Sign-in window closed.');
+      } else if (code === 'auth/popup-blocked') {
+        toast.error('Popup blocked. Allow popups or tap Sign In below.');
+      } else {
+        toast.error('Could not sign in with Google. Please try the Sign In page.');
+      }
+    } finally {
+      setInlineSigningIn(false);
+    }
+  };
+
+  const handleRetrySync = async () => {
+    setRetrying(true);
+    try {
+      await retryAuth();
+    } finally {
+      setRetrying(false);
+    }
   };
 
   const usedPct =
@@ -68,6 +119,52 @@ export function AppShell({
       : 0;
 
   if (requireAuth && !loading && !appUser) {
+    // If Firebase IS signed in but backend sync failed, never falsely say "Sign in required".
+    if (firebaseUser) {
+      return (
+        <div className="min-h-screen flex flex-col bg-[#FAF9F6] dark:bg-[#111110]">
+          <header className="border-b border-[#E4E0D8] dark:border-[#2E2D2A] h-16 flex items-center justify-between px-6">
+            <Link href="/" className="font-serif text-xl font-semibold text-[#1C1917] dark:text-[#F5F5F4]">
+              StudyVault
+            </Link>
+            <Button asChild size="sm" variant="outline">
+              <Link href="/explore">Explore Public PDFs</Link>
+            </Button>
+          </header>
+          <main className="flex-1 flex items-center justify-center px-6 py-20">
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2 }}
+              className="max-w-md w-full text-center space-y-5 border border-[#E4E0D8] dark:border-[#2E2D2A] bg-white dark:bg-[#181817] p-8 rounded-xl"
+            >
+              <h1 className="font-serif text-2xl font-semibold text-[#1C1917] dark:text-[#F5F5F4]">
+                Couldn&apos;t load your account
+              </h1>
+              <p className="text-sm text-[#66615B] dark:text-[#A8A29E] leading-relaxed">
+                {authError ||
+                  `You are signed in as ${firebaseUser.email || 'your account'}, but StudyVault could not finish syncing your library.`}
+              </p>
+              <div className="flex flex-col sm:flex-row gap-3 justify-center pt-2">
+                <Button onClick={handleRetrySync} disabled={retrying}>
+                  {retrying ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-4 w-4" />
+                  )}
+                  Retry
+                </Button>
+                <Button variant="outline" onClick={handleSignOut}>
+                  <LogOut className="h-4 w-4" />
+                  Sign out
+                </Button>
+              </div>
+            </motion.div>
+          </main>
+        </div>
+      );
+    }
+
     return (
       <div className="min-h-screen flex flex-col bg-[#FAF9F6] dark:bg-[#111110]">
         <header className="border-b border-[#E4E0D8] dark:border-[#2E2D2A] h-16 flex items-center justify-between px-6">
@@ -79,7 +176,12 @@ export function AppShell({
           </Button>
         </header>
         <main className="flex-1 flex items-center justify-center px-6 py-20">
-          <div className="max-w-md w-full text-center space-y-5 border border-[#E4E0D8] dark:border-[#2E2D2A] bg-white dark:bg-[#181817] p-8 rounded-lg">
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.2 }}
+            className="max-w-md w-full text-center space-y-5 border border-[#E4E0D8] dark:border-[#2E2D2A] bg-white dark:bg-[#181817] p-8 rounded-xl"
+          >
             <h1 className="font-serif text-2xl font-semibold text-[#1C1917] dark:text-[#F5F5F4]">
               Sign in required
             </h1>
@@ -87,15 +189,31 @@ export function AppShell({
               Guest users can browse and download public study PDFs freely. Sign in to access your
               private document vault, uploads, folders, and saved favorites.
             </p>
-            <div className="flex flex-col sm:flex-row gap-3 justify-center pt-2">
-              <Button asChild>
-                <Link href={`/login?next=${encodeURIComponent(pathname)}`}>Sign In</Link>
+            <div className="space-y-3 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full h-11 font-medium border-[#D6D1C7] hover:bg-[#FAF9F6] dark:border-[#3A3834] dark:hover:bg-[#222220]"
+                onClick={handleQuickGoogleSignIn}
+                disabled={inlineSigningIn}
+              >
+                {inlineSigningIn ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Globe className="h-4 w-4 text-[#1E3A8A] dark:text-[#60A5FA]" />
+                )}
+                <span>Continue with Google</span>
               </Button>
-              <Button asChild variant="outline">
-                <Link href="/register">Create Account</Link>
-              </Button>
+              <div className="flex flex-col sm:flex-row gap-3 justify-center">
+                <Button asChild className="flex-1">
+                  <Link href={`/login?next=${encodeURIComponent(pathname)}`}>Sign In</Link>
+                </Button>
+                <Button asChild variant="outline" className="flex-1">
+                  <Link href={`/register?next=${encodeURIComponent(pathname)}`}>Create Account</Link>
+                </Button>
+              </div>
             </div>
-          </div>
+          </motion.div>
         </main>
       </div>
     );
@@ -108,6 +226,7 @@ export function AppShell({
         <div className="h-16 flex items-center px-6 border-b border-[#E4E0D8] dark:border-[#2E2D2A]">
           <Link
             href="/"
+            prefetch
             className="font-serif text-xl font-semibold tracking-tight text-[#1C1917] dark:text-[#F5F5F4]"
           >
             StudyVault
@@ -123,8 +242,9 @@ export function AppShell({
                 <Link
                   key={item.href}
                   href={item.href}
+                  prefetch
                   className={cn(
-                    'flex items-center gap-3 px-3 py-2 rounded-md text-sm font-medium transition-colors',
+                    'flex items-center gap-3 px-3 py-2 rounded-md text-sm font-medium transition-colors duration-150',
                     active
                       ? 'bg-[#F2F0EB] text-[#1E3A8A] dark:bg-[#222220] dark:text-[#60A5FA]'
                       : 'text-[#57534E] hover:bg-[#F2F0EB]/70 hover:text-[#1C1917] dark:text-[#A8A29E] dark:hover:bg-[#222220] dark:hover:text-[#F5F5F4]'
@@ -145,8 +265,9 @@ export function AppShell({
                 <Link
                   key={item.href}
                   href={item.href}
+                  prefetch
                   className={cn(
-                    'flex items-center gap-3 px-3 py-2 rounded-md text-sm font-medium transition-colors',
+                    'flex items-center gap-3 px-3 py-2 rounded-md text-sm font-medium transition-colors duration-150',
                     active
                       ? 'bg-[#F2F0EB] text-[#1E3A8A] dark:bg-[#222220] dark:text-[#60A5FA]'
                       : 'text-[#57534E] hover:bg-[#F2F0EB]/70 hover:text-[#1C1917] dark:text-[#A8A29E] dark:hover:bg-[#222220] dark:hover:text-[#F5F5F4]'
@@ -170,7 +291,7 @@ export function AppShell({
               </div>
               <div className="h-1.5 w-full rounded-full bg-[#F2F0EB] dark:bg-[#2E2D2A] overflow-hidden">
                 <div
-                  className="h-full bg-[#1E3A8A] dark:bg-[#3B82F6] transition-all"
+                  className="h-full bg-[#1E3A8A] dark:bg-[#3B82F6] transition-all duration-300"
                   style={{ width: `${usedPct}%` }}
                 />
               </div>
@@ -193,7 +314,7 @@ export function AppShell({
                   type="button"
                   onClick={toggleTheme}
                   aria-label="Toggle theme"
-                  className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#66615B] hover:bg-[#F2F0EB] dark:text-[#A8A29E] dark:hover:bg-[#222220]"
+                  className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#66615B] hover:bg-[#F2F0EB] transition-colors dark:text-[#A8A29E] dark:hover:bg-[#222220]"
                 >
                   {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
                 </button>
@@ -201,7 +322,7 @@ export function AppShell({
                   type="button"
                   onClick={handleSignOut}
                   aria-label="Sign out"
-                  className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#66615B] hover:bg-[#F2F0EB] hover:text-[#B91C1C] dark:text-[#A8A29E] dark:hover:bg-[#222220]"
+                  className="h-8 w-8 inline-flex items-center justify-center rounded-md text-[#66615B] hover:bg-[#F2F0EB] hover:text-[#B91C1C] transition-colors dark:text-[#A8A29E] dark:hover:bg-[#222220]"
                 >
                   <LogOut className="h-4 w-4" />
                 </button>
@@ -212,59 +333,76 @@ export function AppShell({
       </aside>
 
       {/* Mobile Drawer */}
-      {sidebarOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div
-            className="fixed inset-0 bg-black/40"
-            onClick={() => setSidebarOpen(false)}
-          />
-          <aside className="relative w-72 max-w-[85vw] flex flex-col bg-white dark:bg-[#181817] border-r border-[#E4E0D8] dark:border-[#2E2D2A]">
-            <div className="h-16 flex items-center justify-between px-5 border-b border-[#E4E0D8] dark:border-[#2E2D2A]">
-              <Link href="/" className="font-serif text-xl font-semibold text-[#1C1917] dark:text-[#F5F5F4]">
-                StudyVault
-              </Link>
-              <button
-                type="button"
-                onClick={() => setSidebarOpen(false)}
-                aria-label="Close sidebar"
-                className="h-9 w-9 inline-flex items-center justify-center rounded-md"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-              {[...WORKSPACE_LINKS, ...ACCOUNT_LINKS].map((item) => {
-                const Icon = item.icon;
-                const active = pathname === item.href;
-                return (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    onClick={() => setSidebarOpen(false)}
-                    className={cn(
-                      'flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium',
-                      active
-                        ? 'bg-[#F2F0EB] text-[#1E3A8A] dark:bg-[#222220] dark:text-[#60A5FA]'
-                        : 'text-[#57534E] dark:text-[#A8A29E]'
-                    )}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span>{item.label}</span>
-                  </Link>
-                );
-              })}
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium text-[#B91C1C]"
-              >
-                <LogOut className="h-4 w-4 shrink-0" />
-                <span>Sign Out</span>
-              </button>
-            </nav>
-          </aside>
-        </div>
-      )}
+      <AnimatePresence>
+        {sidebarOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="fixed inset-0 bg-black/40"
+              onClick={() => setSidebarOpen(false)}
+            />
+            <motion.aside
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ type: 'spring', stiffness: 420, damping: 38 }}
+              className="relative w-72 max-w-[85vw] flex flex-col bg-white dark:bg-[#181817] border-r border-[#E4E0D8] dark:border-[#2E2D2A]"
+            >
+              <div className="h-16 flex items-center justify-between px-5 border-b border-[#E4E0D8] dark:border-[#2E2D2A]">
+                <Link
+                  href="/"
+                  onClick={() => setSidebarOpen(false)}
+                  className="font-serif text-xl font-semibold text-[#1C1917] dark:text-[#F5F5F4]"
+                >
+                  StudyVault
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen(false)}
+                  aria-label="Close sidebar"
+                  className="h-9 w-9 inline-flex items-center justify-center rounded-md"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+                {[...WORKSPACE_LINKS, ...ACCOUNT_LINKS].map((item) => {
+                  const Icon = item.icon;
+                  const active = pathname === item.href;
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      prefetch
+                      onClick={() => setSidebarOpen(false)}
+                      className={cn(
+                        'flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium transition-colors',
+                        active
+                          ? 'bg-[#F2F0EB] text-[#1E3A8A] dark:bg-[#222220] dark:text-[#60A5FA]'
+                          : 'text-[#57534E] dark:text-[#A8A29E]'
+                      )}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium text-[#B91C1C]"
+                >
+                  <LogOut className="h-4 w-4 shrink-0" />
+                  <span>Sign Out</span>
+                </button>
+              </nav>
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
@@ -274,7 +412,7 @@ export function AppShell({
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label="Open menu"
-              className="lg:hidden h-10 w-10 inline-flex items-center justify-center rounded-md hover:bg-[#F2F0EB] dark:hover:bg-[#222220]"
+              className="lg:hidden h-10 w-10 inline-flex items-center justify-center rounded-md hover:bg-[#F2F0EB] transition-colors dark:hover:bg-[#222220]"
             >
               <Menu className="h-5 w-5" />
             </button>
@@ -306,7 +444,14 @@ export function AppShell({
               </div>
             </div>
           ) : (
-            children
+            <motion.div
+              key={pathname}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+            >
+              {children}
+            </motion.div>
           )}
         </main>
       </div>

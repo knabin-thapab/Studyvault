@@ -52,7 +52,7 @@ export function ExploreBrowser({
   useEffect(() => {
     const t = setTimeout(() => {
       setDebouncedQ(q.trim());
-    }, 300);
+    }, 200);
     return () => clearTimeout(t);
   }, [q]);
 
@@ -458,7 +458,7 @@ export function ExploreBrowser({
             Try again
           </Button>
         </div>
-      ) : loading ? (
+      ) : loading && docs.length === 0 ? (
         <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {[1, 2, 3, 4, 5, 6].map((i) => (
             <div
@@ -482,7 +482,11 @@ export function ExploreBrowser({
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+        <div
+          className={`grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 transition-opacity duration-150 ${
+            loading ? 'opacity-60 pointer-events-none' : 'opacity-100'
+          }`}
+        >
           {docs.map((doc) => (
             <DocumentCard key={doc.id} doc={doc} />
           ))}

@@ -96,9 +96,13 @@ function RegisterForm() {
     try {
       await setAuthPersistence(true);
       await signInWithGoogle();
-      await refreshProfile();
+      const synced = await refreshProfile();
+      if (!synced) {
+        setError('Signed in with Google, but your StudyVault account could not sync. Please try again.');
+        return;
+      }
       toast.success('Account ready.');
-      router.push(nextPath);
+      router.replace(nextPath);
     } catch (err) {
       setError(mapRegisterError(err));
     } finally {
@@ -136,9 +140,13 @@ function RegisterForm() {
       } catch {
         // Best effort verification email
       }
-      await refreshProfile();
+      const synced = await refreshProfile();
+      if (!synced) {
+        setError('Account created, but profile sync failed. Please try signing in again.');
+        return;
+      }
       toast.success('Account created.');
-      router.push(nextPath);
+      router.replace(nextPath);
     } catch (err) {
       setError(mapRegisterError(err));
     } finally {

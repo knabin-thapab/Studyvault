@@ -4,10 +4,8 @@ import { db } from '../../../src/db/index.ts';
 import { documents, favorites, profiles, users } from '../../../src/db/schema.ts';
 import { requireAuthContext } from '../../../src/lib/auth-server.ts';
 import { profileUpdateSchema } from '../../../src/lib/validation.ts';
-import { ensureSeeded } from '../../../src/lib/seed.ts';
 
 export async function GET(req: Request) {
-  await ensureSeeded();
   const auth = await requireAuthContext(req);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });

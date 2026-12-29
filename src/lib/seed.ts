@@ -12,23 +12,42 @@ export const DEFAULT_CATEGORIES = [
   { slug: 'study-materials', name: 'Study Materials', description: 'Formula sheets and references.', sortOrder: 8 },
 ];
 
-let seedPromise: Promise<void> | null = null;
+interface GlobalSeedState {
+  done: boolean;
+  promise: Promise<void> | null;
+}
+
+declare global {
+  var _studyvaultSeedState: GlobalSeedState | undefined;
+}
+
+function getSeedState(): GlobalSeedState {
+  if (!globalThis._studyvaultSeedState) {
+    globalThis._studyvaultSeedState = { done: false, promise: null };
+  }
+  return globalThis._studyvaultSeedState;
+}
 
 export async function ensureSeeded(): Promise<void> {
   if (!hasDatabaseConfig()) return;
-  if (seedPromise) return seedPromise;
-  seedPromise = runSeed().catch((err) => {
-    seedPromise = null;
-    console.error('Category seed failed:', err);
-  });
-  return seedPromise;
+  const state = getSeedState();
+  if (state.done) return;
+  if (state.promise) return state.promise;
+
+  state.promise = runSeed()
+    .then(() => {
+      state.done = true;
+    })
+    .catch((err) => {
+      state.promise = null;
+      console.error('Category seed failed:', err);
+    });
+  return state.promise;
 }
 
 async function runSeed() {
-  for (const cat of DEFAULT_CATEGORIES) {
-    await db
-      .insert(documentCategories)
-      .values(cat)
-      .onConflictDoNothing({ target: documentCategories.slug });
-  }
+  await db
+    .insert(documentCategories)
+    .values(DEFAULT_CATEGORIES)
+    .onConflictDoNothing({ target: documentCategories.slug });
 }

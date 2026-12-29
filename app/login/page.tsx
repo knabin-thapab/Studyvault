@@ -79,9 +79,13 @@ function LoginForm() {
     try {
       await setAuthPersistence(rememberMe);
       await signInWithGoogle();
-      await refreshProfile();
+      const synced = await refreshProfile();
+      if (!synced) {
+        setError('Signed in with Google, but your StudyVault account could not sync. Please try again.');
+        return;
+      }
       toast.success('Signed in.');
-      router.push(nextPath);
+      router.replace(nextPath);
     } catch (err) {
       setError(mapAuthError(err));
     } finally {
@@ -106,9 +110,13 @@ function LoginForm() {
       } else {
         await setAuthPersistence(rememberMe);
         await signInWithEmailAndPassword(auth, emailTrimmed, password);
-        await refreshProfile();
+        const synced = await refreshProfile();
+        if (!synced) {
+          setError('Signed in, but your StudyVault account could not sync. Please try again.');
+          return;
+        }
         toast.success('Welcome back.');
-        router.push(nextPath);
+        router.replace(nextPath);
       }
     } catch (err) {
       setError(mapAuthError(err));

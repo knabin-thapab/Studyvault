@@ -167,7 +167,7 @@ export function PublicLibrarySection({
             </Link>
           </div>
 
-          {loading ? (
+          {loading && docs.length === 0 ? (
             <div className="flex items-center justify-center py-16 text-sm text-[#66615B]">
               <Loader2 className="h-5 w-5 animate-spin mr-2" />
               Updating…
@@ -195,7 +195,11 @@ export function PublicLibrarySection({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            <div
+              className={`grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 transition-opacity duration-150 ${
+                loading ? 'opacity-60 pointer-events-none' : 'opacity-100'
+              }`}
+            >
               {docs.map((doc) => (
                 <DocumentCard key={doc.id} doc={doc} />
               ))}

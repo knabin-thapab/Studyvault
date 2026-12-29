@@ -28,24 +28,28 @@ export function SiteHeader() {
         >
           <Link
             href="/explore"
+            prefetch
             className="hover:text-[#1C1917] dark:hover:text-[#F5F5F4] transition-colors whitespace-nowrap shrink-0"
           >
             Explore
           </Link>
           <Link
             href="/download"
+            prefetch
             className="hover:text-[#1C1917] dark:hover:text-[#F5F5F4] transition-colors whitespace-nowrap shrink-0"
           >
             Link Download
           </Link>
           <Link
             href="/vault"
+            prefetch
             className="hover:text-[#1C1917] dark:hover:text-[#F5F5F4] transition-colors whitespace-nowrap shrink-0"
           >
             Vault
           </Link>
           <Link
             href="/upload"
+            prefetch
             className="hover:text-[#1C1917] dark:hover:text-[#F5F5F4] transition-colors whitespace-nowrap shrink-0"
           >
             Upload
@@ -54,9 +58,11 @@ export function SiteHeader() {
 
         {/* Zone 3: Single primary action */}
         <div className="flex items-center gap-2 shrink-0">
-          {!loading && (
+          {loading ? (
+            <div className="hidden md:block h-9 w-20 rounded-md bg-[#E9E6DF] dark:bg-[#222220] animate-pulse" />
+          ) : (
             <Button asChild size="sm" className="hidden md:inline-flex">
-              <Link href={appUser ? '/dashboard' : '/login'}>
+              <Link href={appUser ? '/dashboard' : '/login'} prefetch>
                 {appUser ? 'Dashboard' : 'Sign In'}
               </Link>
             </Button>

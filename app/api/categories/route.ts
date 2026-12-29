@@ -25,7 +25,10 @@ export async function GET() {
       .groupBy(documentCategories.id)
       .orderBy(asc(documentCategories.sortOrder), asc(documentCategories.name));
 
-    return NextResponse.json({ categories: rows });
+    return NextResponse.json(
+      { categories: rows },
+      { headers: { 'Cache-Control': 'public, max-age=30, stale-while-revalidate=120' } }
+    );
   } catch (error) {
     console.error('Failed to load categories:', error);
     return NextResponse.json({ error: 'Unable to load categories.' }, { status: 500 });

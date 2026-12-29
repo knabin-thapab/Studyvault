@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { eq } from 'drizzle-orm';
 import { adminAuth } from './firebase-admin.ts';
@@ -13,6 +14,29 @@ export interface AuthenticatedContext {
   adminSource?: 'env' | 'database' | 'unclaimed' | 'firebase';
 }
 
+interface CachedTokenEntry {
+  decoded: DecodedIdToken;
+  expiresAtMs: number;
+}
+
+const TOKEN_CACHE_MAX = 200;
+const TOKEN_CACHE_TTL_MS = 60_000;
+
+declare global {
+  var _studyvaultTokenCache: Map<string, CachedTokenEntry> | undefined;
+}
+
+function getTokenCache(): Map<string, CachedTokenEntry> {
+  if (!globalThis._studyvaultTokenCache) {
+    globalThis._studyvaultTokenCache = new Map();
+  }
+  return globalThis._studyvaultTokenCache;
+}
+
+function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
 export async function verifyBearerRequest(
   req: Request
 ): Promise<DecodedIdToken | null> {
@@ -24,9 +48,29 @@ export async function verifyBearerRequest(
   if (!token || isAdminBearerToken(token)) {
     return null;
   }
+
+  const cache = getTokenCache();
+  const key = hashToken(token);
+  const now = Date.now();
+  const cached = cache.get(key);
+  if (cached && cached.expiresAtMs > now) {
+    return cached.decoded;
+  }
+
   try {
-    return await adminAuth.verifyIdToken(token);
+    const decoded = await adminAuth.verifyIdToken(token);
+    const expMs = decoded.exp ? decoded.exp * 1000 : now + TOKEN_CACHE_TTL_MS;
+    const expiresAtMs = Math.min(now + TOKEN_CACHE_TTL_MS, expMs);
+    if (expiresAtMs > now) {
+      if (cache.size >= TOKEN_CACHE_MAX) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey) cache.delete(oldestKey);
+      }
+      cache.set(key, { decoded, expiresAtMs });
+    }
+    return decoded;
   } catch (error) {
+    cache.delete(key);
     console.error('Error verifying Firebase ID token:', error);
     return null;
   }
@@ -53,13 +97,18 @@ export async function syncUserFromToken(
   const avatarUrl = typeof decoded.picture === 'string' ? decoded.picture : '';
 
   try {
-    const existingByUid = await db
-      .select()
+    const joined = await db
+      .select({
+        user: users,
+        profile: profiles,
+      })
       .from(users)
+      .leftJoin(profiles, eq(profiles.userId, users.id))
       .where(eq(users.uid, decoded.uid))
       .limit(1);
 
-    let dbUser = existingByUid[0];
+    let dbUser = joined[0]?.user;
+    let profile: typeof profiles.$inferSelect | null = joined[0]?.profile ?? null;
 
     if (!dbUser) {
       // Only explicitly allowlisted ADMIN_EMAILS receive admin role via Firebase sign-in.
@@ -92,13 +141,6 @@ export async function syncUserFromToken(
       dbUser = updated[0];
     }
 
-    const existingProfile = await db
-      .select()
-      .from(profiles)
-      .where(eq(profiles.userId, dbUser.id))
-      .limit(1);
-
-    let profile = existingProfile[0] ?? null;
     if (!profile) {
       const createdProfile = await db
         .insert(profiles)

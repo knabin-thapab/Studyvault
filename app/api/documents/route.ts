@@ -6,6 +6,7 @@ import {
   eq,
   gte,
   ilike,
+  inArray,
   lte,
   or,
   sql,
@@ -49,9 +50,11 @@ import { getSubjectThumbnail } from '../../../src/lib/format.ts';
 
 export async function GET(req: Request) {
   try {
-    await ensureSeeded();
     const { searchParams } = new URL(req.url);
     const scope = searchParams.get('scope') ?? 'public'; // 'public' | 'mine' | 'vault' | 'shared' | 'favorites'
+    if (scope === 'public') {
+      await ensureSeeded();
+    }
     const q = (searchParams.get('q') ?? '').trim();
     const categorySlug = (searchParams.get('category') ?? '').trim();
     const subject = (searchParams.get('subject') ?? '').trim();
@@ -272,10 +275,16 @@ export async function GET(req: Request) {
 
     let favSet = new Set<number>();
     if (authCtx && rows.length > 0) {
+      const pageDocIds = rows.map((r) => r.id);
       const userFavs = await db
         .select({ documentId: favorites.documentId })
         .from(favorites)
-        .where(eq(favorites.userId, authCtx.user.id));
+        .where(
+          and(
+            eq(favorites.userId, authCtx.user.id),
+            inArray(favorites.documentId, pageDocIds)
+          )
+        );
       favSet = new Set(userFavs.map((f) => f.documentId));
     }
 

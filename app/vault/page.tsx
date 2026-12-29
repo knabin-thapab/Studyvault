@@ -44,6 +44,8 @@ export default function VaultPage() {
   const [folders, setFolders] = useState<FolderItem[]>([]);
   const [docs, setDocs] = useState<DocumentSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
 
   const [tab, setTab] = useState<'all' | 'private' | 'unlisted' | 'public' | 'shared'>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | 'pdf' | 'html'>('all');
@@ -64,7 +66,7 @@ export default function VaultPage() {
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedQuery(searchInput.trim());
-    }, 250);
+    }, 180);
     return () => clearTimeout(timer);
   }, [searchInput]);
 
@@ -77,7 +79,11 @@ export default function VaultPage() {
   }, []);
 
   const loadDocs = useCallback(async () => {
-    setLoading(true);
+    if (hasLoadedOnce) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     const params = new URLSearchParams();
     params.set('pageSize', '48');
     params.set('sort', sort);
@@ -92,13 +98,18 @@ export default function VaultPage() {
       if (selectedFolder) params.set('folderId', selectedFolder);
     }
 
-    const res = await authFetch(`/api/documents?${params.toString()}`);
-    if (res.ok) {
-      const data = await res.json();
-      setDocs(data.documents ?? []);
+    try {
+      const res = await authFetch(`/api/documents?${params.toString()}`);
+      if (res.ok) {
+        const data = await res.json();
+        setDocs(data.documents ?? []);
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+      setHasLoadedOnce(true);
     }
-    setLoading(false);
-  }, [debouncedQuery, selectedFolder, sort, tab, typeFilter]);
+  }, [debouncedQuery, hasLoadedOnce, selectedFolder, sort, tab, typeFilter]);
 
   useEffect(() => {
     if (!appUser) return;
@@ -181,46 +192,60 @@ export default function VaultPage() {
 
   const handleMoveDocToFolder = async (docId: number, rawFolderId: string) => {
     const folderId = rawFolderId ? Number(rawFolderId) : null;
+    const prevDocs = docs;
+    setDocs((cur) =>
+      selectedFolder && selectedFolder !== (rawFolderId || 'root')
+        ? cur.filter((d) => d.id !== docId)
+        : cur.map((d) => (d.id === docId ? { ...d, folderId } : d))
+    );
     const res = await authFetch(`/api/documents/${docId}`, {
       method: 'PATCH',
       body: JSON.stringify({ folderId }),
     });
     if (!res.ok) {
+      setDocs(prevDocs);
       toast.error('Could not move document.');
       return;
     }
     toast.success(folderId ? 'Moved to folder.' : 'Moved to root.');
-    loadDocs();
-    loadFolders();
+    void loadFolders();
   };
 
   const handleChangeVisibility = async (
     docId: number,
     visibility: 'private' | 'unlisted' | 'public'
   ) => {
+    const prevDocs = docs;
+    setDocs((cur) =>
+      tab !== 'all' && tab !== 'shared' && tab !== visibility
+        ? cur.filter((d) => d.id !== docId)
+        : cur.map((d) => (d.id === docId ? { ...d, visibility } : d))
+    );
     const res = await authFetch(`/api/documents/${docId}`, {
       method: 'PATCH',
       body: JSON.stringify({ visibility }),
     });
     if (!res.ok) {
+      setDocs(prevDocs);
       toast.error('Could not update visibility.');
       return;
     }
     toast.success(`Visibility set to ${visibility}.`);
-    loadDocs();
   };
 
   const handleDeleteDoc = async (docId: number) => {
+    const prevDocs = docs;
+    setConfirmDeleteId(null);
+    setDocs((cur) => cur.filter((d) => d.id !== docId));
     const res = await authFetch(`/api/documents/${docId}`, { method: 'DELETE' });
     if (!res.ok) {
+      setDocs(prevDocs);
       toast.error('Unable to delete document.');
       return;
     }
-    setConfirmDeleteId(null);
     toast.success('Document removed from cloud library.');
-    loadDocs();
-    loadFolders();
-    refreshProfile();
+    void loadFolders();
+    void refreshProfile();
   };
 
   const usedPct =
@@ -592,11 +617,11 @@ export default function VaultPage() {
             <>
               {/* Responsive Cards (always on mobile, optional on desktop) */}
               <div
-                className={
+                className={`${
                   viewMode === 'grid'
                     ? 'grid grid-cols-1 sm:grid-cols-2 gap-4'
                     : 'grid grid-cols-1 gap-3 md:hidden'
-                }
+                } transition-opacity duration-150 ${refreshing ? 'opacity-60 pointer-events-none' : 'opacity-100'}`}
               >
                 {docs.map((doc) => {
                   const html = isHtmlDocument(doc);

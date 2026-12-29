@@ -158,17 +158,18 @@ function computeFitWidth(
 }
 
 /**
- * Caps canvas backing-store resolution to stay within mobile GPU memory budgets
- * so Android Chrome / iOS Safari never freeze or crash during scrolling or zoom.
+ * Renders at true native high-DPI sharpness (up to 3x on modern phones) while
+ * capping total backing-store pixels so Android Chrome / iOS Safari never freeze.
  */
 function computeSafeDpr(cssWidth: number, cssHeight: number, isMobile: boolean): number {
   const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-  const maxDpr = isMobile ? 1.5 : 2.0;
-  const maxPixels = isMobile ? 2_200_000 : 6_000_000;
-  const safeBase = Math.min(rawDpr, maxDpr);
+  const minCrispDpr = isMobile ? 2.0 : 1.5;
+  const maxDpr = isMobile ? 3.0 : 2.5;
+  const maxPixels = isMobile ? 6_000_000 : 10_000_000;
+  const desired = Math.min(maxDpr, Math.max(rawDpr, minCrispDpr));
   const area = Math.max(1, cssWidth * cssHeight);
   const pixelCapped = Math.sqrt(maxPixels / area);
-  return Math.max(0.75, Math.min(safeBase, pixelCapped));
+  return Math.max(1.0, Math.min(desired, pixelCapped));
 }
 
 function ContinuousPageCanvas({
@@ -260,7 +261,7 @@ function ContinuousPageCanvas({
           setTextItems((prev) => (prev.length > 0 ? [] : prev));
         }
       },
-      { root, rootMargin: '700px 0px' }
+      { root, rootMargin: '480px 0px' }
     );
     obs.observe(el);
     return () => obs.disconnect();
@@ -317,8 +318,8 @@ function ContinuousPageCanvas({
         const viewport = page.getViewport({ scale: pdfScale, rotation });
 
         // Render onto backing store; CSS width/height stays 100% of wrapper for smooth zoom preview
-        targetCanvas.width = Math.floor(viewport.width);
-        targetCanvas.height = Math.floor(viewport.height);
+        targetCanvas.width = Math.round(viewport.width);
+        targetCanvas.height = Math.round(viewport.height);
         const ctx = targetCanvas.getContext('2d', { alpha: false });
         if (!ctx) return;
         ctx.fillStyle = '#FFFFFF';
@@ -806,8 +807,8 @@ function PdfCanvasViewer({
         const pdfScale = (cssW / Math.max(1, baseViewport.width)) * dpr;
         const viewport = page.getViewport({ scale: pdfScale, rotation: targetRotation });
 
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
 
         const ctx = canvas.getContext('2d', { alpha: false });
         if (!ctx) return;

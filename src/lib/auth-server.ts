@@ -184,6 +184,28 @@ function getConfiguredAdminEmails(): Set<string> {
   );
 }
 
+const DEFAULT_OWNER_STORAGE_QUOTA_BYTES = 5_368_709_120; // 5 GB
+
+function getConfiguredOwnerEmails(): Set<string> {
+  const raw = process.env['OWNER_EMAILS'] ?? '';
+  return new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+function getConfiguredOwnerStorageQuotaBytes(): number {
+  const raw = (process.env['OWNER_STORAGE_QUOTA_BYTES'] ?? '').trim();
+  if (!raw) return DEFAULT_OWNER_STORAGE_QUOTA_BYTES;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return DEFAULT_OWNER_STORAGE_QUOTA_BYTES;
+  }
+  return parsed;
+}
+
 async function reconcileExistingEmailUser(
   decoded: DecodedIdToken,
   email: string
@@ -302,6 +324,24 @@ export async function syncUserFromToken(
           });
         } else {
           throw updateError;
+        }
+      }
+    }
+
+    if (decoded.email_verified === true && dbUser) {
+      const configuredOwners = getConfiguredOwnerEmails();
+      if (configuredOwners.has(email)) {
+        const ownerQuotaBytes = getConfiguredOwnerStorageQuotaBytes();
+        if (dbUser.storageQuotaBytes < ownerQuotaBytes) {
+          const upgraded = await db
+            .update(users)
+            .set({
+              storageQuotaBytes: ownerQuotaBytes,
+              updatedAt: new Date(),
+            })
+            .where(eq(users.id, dbUser.id))
+            .returning();
+          dbUser = upgraded[0] ?? dbUser;
         }
       }
     }

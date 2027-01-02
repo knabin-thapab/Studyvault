@@ -356,8 +356,12 @@ export const documentSummaries = pgTable(
     language: text('language').notNull().default('en'), // 'en' | 'ne'
     overview: text('overview').notNull().default(''),
     keyPointsJson: text('key_points_json').notNull().default('[]'),
+    sectionsJson: text('sections_json').notNull().default('[]'),
+    formulasJson: text('formulas_json').notNull().default('[]'),
     definitionsJson: text('definitions_json').notNull().default('[]'),
+    questionsJson: text('questions_json').notNull().default('[]'),
     examTopicsJson: text('exam_topics_json').notNull().default('[]'),
+    promptVersion: integer('prompt_version').notNull().default(1),
     modelUsed: text('model_used').notNull().default(''),
     createdByUserId: integer('created_by_user_id').references(() => users.id, {
       onDelete: 'set null',

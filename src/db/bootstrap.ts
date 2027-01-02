@@ -234,8 +234,12 @@ const SCHEMA_STATEMENTS = [
     "language" text DEFAULT 'en' NOT NULL,
     "overview" text DEFAULT '' NOT NULL,
     "key_points_json" text DEFAULT '[]' NOT NULL,
+    "sections_json" text DEFAULT '[]' NOT NULL,
+    "formulas_json" text DEFAULT '[]' NOT NULL,
     "definitions_json" text DEFAULT '[]' NOT NULL,
+    "questions_json" text DEFAULT '[]' NOT NULL,
     "exam_topics_json" text DEFAULT '[]' NOT NULL,
+    "prompt_version" integer DEFAULT 1 NOT NULL,
     "model_used" text DEFAULT '' NOT NULL,
     "created_by_user_id" integer REFERENCES "users"("id") ON DELETE set null,
     "created_at" timestamp DEFAULT now() NOT NULL,
@@ -291,8 +295,42 @@ async function areAllTablesPresent(): Promise<boolean> {
   return REQUIRED_TABLES.every((t) => existing.has(t));
 }
 
+const DOCUMENT_SUMMARY_MIGRATIONS = [
+  {
+    column: 'sections_json',
+    sql: `ALTER TABLE "document_summaries" ADD COLUMN IF NOT EXISTS "sections_json" text DEFAULT '[]' NOT NULL`,
+  },
+  {
+    column: 'formulas_json',
+    sql: `ALTER TABLE "document_summaries" ADD COLUMN IF NOT EXISTS "formulas_json" text DEFAULT '[]' NOT NULL`,
+  },
+  {
+    column: 'questions_json',
+    sql: `ALTER TABLE "document_summaries" ADD COLUMN IF NOT EXISTS "questions_json" text DEFAULT '[]' NOT NULL`,
+  },
+  {
+    column: 'prompt_version',
+    sql: `ALTER TABLE "document_summaries" ADD COLUMN IF NOT EXISTS "prompt_version" integer DEFAULT 1 NOT NULL`,
+  },
+];
+
+async function getMissingSummaryColumns(): Promise<string[]> {
+  const result = await db.execute(
+    sql`SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'document_summaries'`
+  );
+  const existing = new Set<string>();
+  const rows = (result as { rows?: { column_name?: string }[] }).rows ?? [];
+  for (const row of rows) {
+    if (typeof row.column_name === 'string') {
+      existing.add(row.column_name);
+    }
+  }
+  return DOCUMENT_SUMMARY_MIGRATIONS.filter((m) => !existing.has(m.column)).map((m) => m.column);
+}
+
 /**
- * Idempotently creates any missing StudyVault PostgreSQL tables and indexes.
+ * Idempotently creates any missing StudyVault PostgreSQL tables, indexes, and
+ * newly added document_summaries columns without dropping existing data.
  * First checks information_schema so least-privilege runtime users (such as
  * Cloud SQL app accounts where migrations already ran) never execute DDL.
  * Uses a transaction-scoped advisory lock so concurrent serverless cold starts
@@ -305,16 +343,26 @@ export async function ensureDatabaseSchema(force = false): Promise<void> {
   if (state.promise) return state.promise;
 
   state.promise = (async () => {
-    // Fast read-only check: skip DDL entirely when all tables already exist
-    if (await areAllTablesPresent()) {
+    const tablesReady = await areAllTablesPresent();
+    const missingSummaryCols = tablesReady ? await getMissingSummaryColumns() : [];
+
+    // Fast read-only check: skip DDL entirely when all tables & columns already exist
+    if (tablesReady && missingSummaryCols.length === 0) {
       state.done = true;
       return;
     }
 
     await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(71928374)`);
-      for (const stmt of SCHEMA_STATEMENTS) {
-        await tx.execute(sql.raw(stmt));
+      if (!tablesReady) {
+        for (const stmt of SCHEMA_STATEMENTS) {
+          await tx.execute(sql.raw(stmt));
+        }
+      }
+      for (const migration of DOCUMENT_SUMMARY_MIGRATIONS) {
+        if (!tablesReady || missingSummaryCols.includes(migration.column)) {
+          await tx.execute(sql.raw(migration.sql));
+        }
       }
     });
     state.done = true;

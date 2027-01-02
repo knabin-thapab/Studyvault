@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../../../../src/db/index.ts';
+import { ensureDatabaseSchema } from '../../../../../src/db/bootstrap.ts';
 import { documentFiles, documents, documentSummaries } from '../../../../../src/db/schema.ts';
 import {
   getOptionalAuthContext,
@@ -9,11 +10,16 @@ import {
 } from '../../../../../src/lib/auth-server.ts';
 import { evaluateDocumentAccess } from '../../../../../src/lib/access.ts';
 import {
-  extractPlainTextFromHtml,
+  CURRENT_SUMMARY_PROMPT_VERSION,
+  extractHtmlStudyText,
   GeminiSummaryError,
   generateStudySummary,
+  HTML_SUMMARY_CHAR_LIMIT,
   type SummaryDefinition,
+  type SummaryFormula,
   type SummaryLanguage,
+  type SummaryQuestion,
+  type SummarySection,
 } from '../../../../../src/lib/gemini.ts';
 import { isBrowserWrapperHtml, isHtmlDocument } from '../../../../../src/lib/html-utils.ts';
 import { checkRateLimit, hashClientIp, recordAuditLog } from '../../../../../src/lib/security.ts';
@@ -34,17 +40,23 @@ interface SummaryDto {
   language: SummaryLanguage;
   overview: string;
   keyPoints: string[];
+  sections: SummarySection[];
+  formulas: SummaryFormula[];
   definitions: SummaryDefinition[];
+  questions: SummaryQuestion[];
   examTopics: string[];
+  promptVersion: number;
   modelUsed: string;
   usedFallback: boolean;
   canDelete: boolean;
+  canRegenerate: boolean;
   createdByUserId: number | null;
   createdAt: string;
   updatedAt: string;
 }
 
-function safeParseArray<T>(raw: string, fallback: T[]): T[] {
+function safeParseArray<T>(raw: string | null | undefined, fallback: T[]): T[] {
+  if (!raw) return fallback;
   try {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as T[]) : fallback;
@@ -53,14 +65,22 @@ function safeParseArray<T>(raw: string, fallback: T[]): T[] {
   }
 }
 
+function canManageSummaryRow(
+  row: { createdByUserId: number | null },
+  opts: { canEditDoc: boolean; isOwnerOrAdmin: boolean; currentUserId: number | null }
+): boolean {
+  return (
+    opts.isOwnerOrAdmin ||
+    opts.canEditDoc ||
+    (opts.currentUserId !== null && row.createdByUserId === opts.currentUserId)
+  );
+}
+
 function toSummaryDto(
   row: typeof documentSummaries.$inferSelect,
   opts: { canEditDoc: boolean; isOwnerOrAdmin: boolean; currentUserId: number | null }
 ): SummaryDto {
-  const canDelete =
-    opts.isOwnerOrAdmin ||
-    opts.canEditDoc ||
-    (opts.currentUserId !== null && row.createdByUserId === opts.currentUserId);
+  const canManage = canManageSummaryRow(row, opts);
 
   return {
     id: row.id,
@@ -68,11 +88,16 @@ function toSummaryDto(
     language: row.language === 'ne' ? 'ne' : 'en',
     overview: row.overview,
     keyPoints: safeParseArray<string>(row.keyPointsJson, []),
+    sections: safeParseArray<SummarySection>(row.sectionsJson, []),
+    formulas: safeParseArray<SummaryFormula>(row.formulasJson, []),
     definitions: safeParseArray<SummaryDefinition>(row.definitionsJson, []),
+    questions: safeParseArray<SummaryQuestion>(row.questionsJson, []),
     examTopics: safeParseArray<string>(row.examTopicsJson, []),
+    promptVersion: Number.isInteger(row.promptVersion) ? row.promptVersion : 1,
     modelUsed: row.modelUsed,
     usedFallback: row.modelUsed === 'gemini-3.5-flash-lite',
-    canDelete,
+    canDelete: canManage,
+    canRegenerate: canManage,
     createdByUserId: row.createdByUserId,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -90,6 +115,7 @@ export async function GET(
   }
 
   try {
+    await ensureDatabaseSchema();
     const { searchParams } = new URL(req.url);
     const shareToken = searchParams.get('token') ?? '';
     const authCtx = await getOptionalAuthContext(req);
@@ -129,7 +155,10 @@ export async function GET(
       result[dto.language] = dto;
     }
 
-    return NextResponse.json({ summaries: result });
+    return NextResponse.json({
+      summaries: result,
+      currentPromptVersion: CURRENT_SUMMARY_PROMPT_VERSION,
+    });
   } catch (error) {
     console.error('Failed to load document summaries:', error);
     return NextResponse.json({ error: 'Unable to load saved summaries.' }, { status: 500 });
@@ -156,6 +185,7 @@ export async function POST(
   }
 
   try {
+    await ensureDatabaseSchema();
     const rawBody = await req.json().catch(() => ({}));
     const parsed = generateBodySchema.safeParse(rawBody);
     if (!parsed.success) {
@@ -194,23 +224,37 @@ export async function POST(
       currentUserId: authCtx?.user.id ?? null,
     };
 
-    // Return cached summary immediately unless user asked to regenerate
-    if (!force) {
-      const existingRows = await db
-        .select()
-        .from(documentSummaries)
-        .where(
-          and(
-            eq(documentSummaries.documentId, docId),
-            eq(documentSummaries.language, language)
-          )
+    const existingRows = await db
+      .select()
+      .from(documentSummaries)
+      .where(
+        and(
+          eq(documentSummaries.documentId, docId),
+          eq(documentSummaries.language, language)
         )
-        .limit(1);
-      if (existingRows[0]) {
+      )
+      .limit(1);
+    const existingRow = existingRows[0] ?? null;
+
+    if (existingRow) {
+      if (!force) {
         return NextResponse.json({
-          summary: toSummaryDto(existingRows[0], dtoOpts),
+          summary: toSummaryDto(existingRow, dtoOpts),
           cached: true,
+          truncated: false,
+          currentPromptVersion: CURRENT_SUMMARY_PROMPT_VERSION,
         });
+      }
+
+      // Enforce permission: only owner, editor, admin, or the summary creator can overwrite
+      if (!canManageSummaryRow(existingRow, dtoOpts)) {
+        return NextResponse.json(
+          {
+            error:
+              'Only the document owner, an editor, an admin, or the summary creator can regenerate and overwrite this summary.',
+          },
+          { status: authCtx ? 403 : 401 }
+        );
       }
     }
 
@@ -233,6 +277,7 @@ export async function POST(
 
     const isHtml = isHtmlDocument(doc);
     let generated;
+    let truncated = false;
 
     if (isHtml) {
       const rawHtml = Buffer.from(fileRow.contentBase64, 'base64').toString('utf8');
@@ -245,8 +290,8 @@ export async function POST(
           { status: 400 }
         );
       }
-      const plainText = extractPlainTextFromHtml(rawHtml, 60_000);
-      if (plainText.length < 40) {
+      const extracted = extractHtmlStudyText(rawHtml, HTML_SUMMARY_CHAR_LIMIT);
+      if (extracted.text.length < 40) {
         return NextResponse.json(
           {
             error: 'Not enough readable text was found in this HTML note to summarize.',
@@ -254,12 +299,15 @@ export async function POST(
           { status: 400 }
         );
       }
+      truncated = extracted.truncated;
       generated = await generateStudySummary({
         title: doc.title,
         subject: doc.subject,
         language,
         kind: 'html',
-        htmlText: plainText,
+        estimatedPages: extracted.estimatedPages,
+        truncated: extracted.truncated,
+        htmlText: extracted.text,
       });
     } else {
       if (Number(fileRow.byteLength) > MAX_INLINE_PDF_BYTES) {
@@ -276,6 +324,7 @@ export async function POST(
         subject: doc.subject,
         language,
         kind: 'pdf',
+        estimatedPages: Math.max(1, Number(doc.pageCount) || 1),
         contentBase64: fileRow.contentBase64,
       });
     }
@@ -288,8 +337,12 @@ export async function POST(
         language,
         overview: generated.overview,
         keyPointsJson: JSON.stringify(generated.keyPoints),
+        sectionsJson: JSON.stringify(generated.sections),
+        formulasJson: JSON.stringify(generated.formulas),
         definitionsJson: JSON.stringify(generated.definitions),
+        questionsJson: JSON.stringify(generated.questions),
         examTopicsJson: JSON.stringify(generated.examTopics),
+        promptVersion: generated.promptVersion,
         modelUsed: generated.modelUsed,
         createdByUserId: authCtx?.user.id ?? null,
         createdAt: now,
@@ -300,10 +353,14 @@ export async function POST(
         set: {
           overview: generated.overview,
           keyPointsJson: JSON.stringify(generated.keyPoints),
+          sectionsJson: JSON.stringify(generated.sections),
+          formulasJson: JSON.stringify(generated.formulas),
           definitionsJson: JSON.stringify(generated.definitions),
+          questionsJson: JSON.stringify(generated.questions),
           examTopicsJson: JSON.stringify(generated.examTopics),
+          promptVersion: generated.promptVersion,
           modelUsed: generated.modelUsed,
-          createdByUserId: authCtx?.user.id ?? null,
+          createdByUserId: authCtx?.user.id ?? existingRow?.createdByUserId ?? null,
           updatedAt: now,
         },
       })
@@ -316,6 +373,8 @@ export async function POST(
         usedFallback: generated.usedFallback,
       },
       cached: false,
+      truncated,
+      currentPromptVersion: CURRENT_SUMMARY_PROMPT_VERSION,
     });
   } catch (error) {
     if (error instanceof GeminiSummaryError) {
@@ -348,6 +407,7 @@ export async function DELETE(
   }
 
   try {
+    await ensureDatabaseSchema();
     const { searchParams } = new URL(req.url);
     const langParam = (searchParams.get('language') ?? 'en').toLowerCase();
     if (!['en', 'ne', 'all'].includes(langParam)) {
